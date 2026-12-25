@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>コマならべ｜KomaNarabe</title>
+  <link rel="stylesheet" href="./style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div><h1>コマならべ <span>KomaNarabe</span></h1><p>持ちコマを並べて、比べる。</p></div>
+      </div>
+      <div class="file-tools">
+        <span id="save-status" class="save-status" role="status"></span>
+        <button id="save-file" type="button">ファイルに保存</button>
+        <button id="open-file" type="button">読み込む</button>
+        <button id="print" type="button">印刷</button>
+        <details class="more-menu">
+          <summary>その他</summary>
+          <div class="menu-panel">
+            <button id="reset" type="button">データを消してサンプルに戻す</button>
+            <p>このブラウザに保存されます。共有PCでは先生の名前に記号などを使い、必要がなくなったらデータを消してください。</p>
+          </div>
+        </details>
+        <input id="file-input" type="file" accept=".json,application/json" hidden>
+      </div>
+    </header>
+    <main>
+      <section class="toolbar" aria-label="授業の条件と操作">
+        <div class="requirement">
+          <span id="requirements-label">必要な授業</span>
+          <strong id="required-periods">47<small> コマ</small></strong>
+          <span id="required-groups">18組</span>
+          <span id="sample-badge" class="sample-badge">お試しデータ</span>
+        </div>
+        <div class="tool-buttons">
+          <button id="edit-offerings" class="primary" type="button">科目を編集</button>
+          <button id="edit-teachers" type="button">先生を編集</button>
+        </div>
+        <div class="undo-buttons">
+          <button id="undo" type="button" disabled><span aria-hidden="true">↶</span> 元に戻す</button>
+          <button id="redo" type="button" disabled><span aria-hidden="true">↷</span> やり直す</button>
+        </div>
+      </section>
+      <div class="guide-row">
+        <p>ブロックをドラッグ、またはクリックして移動</p>
+        <div class="legend" aria-label="学年の色"><span><i class="grade-1"></i>1年</span><span><i class="grade-2"></i>2年</span><span><i class="grade-3"></i>3年</span></div>
+      </div>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+      <div id="boards-scroll" class="boards-scroll" tabindex="0" aria-label="案の比較（横にスクロールできます）">
+        <div id="plans" class="plans"></div>
+      </div>
+    </main>
+  </div>
+  <dialog id="offer-dialog" aria-labelledby="offer-title">
+    <form id="offer-form">
+      <div class="dialog-header">
+        <div><h2 id="offer-title">科目を編集</h2><p>科目表の変更はすべての案に反映されます。組数の空欄は未定です。</p></div>
+        <button type="button" class="close-dialog" data-close="offer-dialog" aria-label="閉じる">×</button>
+      </div>
+      <div class="dialog-scroll">
+        <table class="editor-table">
+          <thead><tr><th>科目名</th><th>略称（任意）</th><th>学年</th><th>コマ/組</th><th>組数</th><th>総コマ</th><th><span class="sr-only">削除</span></th></tr></thead>
+          <tbody id="offer-rows"></tbody>
+        </table>
+      </div>
+      <p id="offer-error" role="alert" class="error-text"></p>
+      <div class="dialog-actions offer-actions">
+        <button id="add-offering" type="button" class="add-button">＋ 科目を追加</button>
+        <span class="edit-summary">必要な授業 <strong id="edit-total">47</strong>コマ<span id="edit-unknown"></span></span>
+        <button type="button" data-close="offer-dialog">キャンセル</button><button class="primary" type="submit">変更を反映</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="teacher-dialog" aria-labelledby="teacher-title">
+    <form id="teacher-form">
+      <div class="dialog-header">
+        <div><h2 id="teacher-title">先生を編集</h2><p>変更はすべての案に反映されます。</p></div>
+        <button type="button" class="close-dialog" data-close="teacher-dialog" aria-label="閉じる">×</button>
+      </div>
+      <div class="dialog-scroll">
+        <div id="teacher-rows"></div>
+        <button id="add-teacher" type="button" class="add-button">＋ 先生を追加</button>
+      </div>
+      <p id="teacher-error" role="alert" class="error-text"></p>
+      <div class="dialog-actions"><button type="button" data-close="teacher-dialog">キャンセル</button><button class="primary" type="submit">変更を反映</button></div>
+    </form>
+  </dialog>
+  <dialog id="name-dialog" aria-labelledby="name-title">
+    <form id="name-form">
+      <div class="dialog-header"><h2 id="name-title">案の名前を変更</h2><button type="button" class="close-dialog" data-close="name-dialog" aria-label="閉じる">×</button></div>
+      <label class="name-label" for="plan-name">案の名前</label><input id="plan-name" type="text" required maxlength="80">
+      <p id="name-error" role="alert" class="error-text"></p>
+      <div class="dialog-actions"><button type="button" data-close="name-dialog">キャンセル</button><button class="primary" type="submit">変更</button></div>
+    </form>
+  </dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
