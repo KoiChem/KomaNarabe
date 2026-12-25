@@ -1,22 +1,33 @@
-import {seed,summary,requirements,moveBlock,duplicatePlan,editOffering,addOffering,
-  deleteOffering,removeExcess,addTeacher,removeTeacher,renameTeacher,renamePlan,
-  deletePlan,toJSON,fromJSON} from './logic.mjs';
+import {seed,summary,requirements,moveBlocks,resetPlan,visualBlocks,duplicatePlan,
+  removeExcess,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
+import {newDocument,fromStored,toBackup,loadBackup,activeWorkspace,selectedSet,changeWorkspace,
+  createSet,renameSet,deleteSet,selectSet,suggestedName,restoreLegacy,emptyWorkspace,MAX_BACKUP_BYTES} from './workspace.mjs';
+import {decodeCSV,parseCSV,parseTable,matchRows,previewReplacement,replaceOfferings,MAX_TABLE_BYTES} from './spreadsheet.mjs';
 
 const $=id=>document.getElementById(id);
 const KEY='KomaNarabe_v1_workspace';
 const SAMPLE=JSON.stringify(seed());
 const MAX_UNDO=40;
-let state=seed(), stored=null, savePaused=false, saveProblem='', selected=null, drag=null;
-let undoStack=[],redoStack=[],offerDraft=[],teacherDraft=[],renameId=null;
-let noticeTimer=0;
+let documentState=newDocument(),state=activeWorkspace(documentState),stored=null,savePaused=false,saveProblem='',selected=null,drag=null,migrated=false;
+const histories=new Map();
+let undoStack=[],redoStack=[],offerDraft=[],offerOriginal='',teacherDraft=[],renameId=null;
+let noticeTimer=0,importSerial=0,importDraft=null,legacyDraft=null,workerCancel=null;
+function syncSet(){
+  state=activeWorkspace(documentState);
+  const id=documentState.selectedSetId;
+  if(!histories.has(id))histories.set(id,{undo:[],redo:[]});
+  ({undo:undoStack,redo:redoStack}=histories.get(id));
+  selected=null;
+}
 
 try {
   stored=localStorage.getItem(KEY);
   if(stored!==null) {
-    try{state=fromJSON(stored);}
+    try{const result=fromStored(stored);documentState=result.document;migrated=result.migrated;syncSet();}
     catch{savePaused=true;saveProblem='保存データを読み込めません。ファイル保存または初期化をしてください。';}
   }
 }catch{savePaused=true;saveProblem='自動保存を利用できません。ファイルに保存してください。';}
+syncSet();
 function msg(message='',error=false){
   const el=$('message');el.textContent=message;el.classList.toggle('error',error);
   clearTimeout(noticeTimer);
@@ -35,7 +46,7 @@ function persist(force=false,expected=stored){
       savePaused=true;saveProblem='別のタブで保存内容が変わりました。ファイル保存か再読み込みをしてください。';
       saveStatus();return;
     }
-    const raw=toJSON(state);
+    const raw=toBackup(documentState);
     localStorage.setItem(KEY,raw);stored=raw;savePaused=false;saveProblem='';
   }catch{
     savePaused=true;saveProblem='自動保存できません。ファイルに保存してください。';
@@ -55,31 +66,42 @@ function button(label,fn,cls=''){
 }
 function change(next,label,focus=null){
   if(JSON.stringify(next)===JSON.stringify(state))return false;
+  const updated=changeWorkspace(documentState,next);
   undoStack.push({state,label});if(undoStack.length>MAX_UNDO)undoStack.shift();
-  state=next;redoStack=[];selected=null;
-  persist();render(focus);msg(label);
-  return true;
+  redoStack.length=0;documentState=updated;state=activeWorkspace(documentState);selected=null;
+  persist();render(focus);msg(label);return true;
+}
+function changeDocument(next,label){
+  clearDrag();
+  const switched=next.selectedSetId!==documentState.selectedSetId;
+  documentState=next;syncSet();
+  if(switched)$('boards-scroll').scrollLeft=0;
+  persist();render();msg(label);
 }
 function perform(fn,label,focus=null){
   try{return change(fn(),label,focus);}catch(e){msg(e.message||'操作できませんでした。',true);return false;}
 }
 function undo(){
   if(!undoStack.length)return;
-  const prev=undoStack.pop();redoStack.push({state,label:prev.label});
-  state=prev.state;selected=null;persist();render();msg(prev.label+'：元に戻しました');
+  const prev=undoStack.at(-1);
+  try{const updated=changeWorkspace(documentState,prev.state);undoStack.pop();redoStack.push({state,label:prev.label});
+  documentState=updated;state=activeWorkspace(documentState);selected=null;persist();render();msg(prev.label+'：元に戻しました');}
+  catch(e){msg(e.message,true);return;}
   $('undo').disabled?$('redo').focus():$('undo').focus();
 }
 function redo(){
   if(!redoStack.length)return;
-  const next=redoStack.pop();undoStack.push({state,label:next.label});state=next.state;selected=null;
-  persist();render();msg(next.label+'：やり直しました');
+  const next=redoStack.at(-1);
+  try{const updated=changeWorkspace(documentState,next.state);redoStack.pop();undoStack.push({state,label:next.label});
+  documentState=updated;state=activeWorkspace(documentState);selected=null;persist();render();msg(next.label+'：やり直しました');}
+  catch(e){msg(e.message,true);return;}
   $('redo').disabled?$('undo').focus():$('redo').focus();
 }
 $('undo').onclick=undo;$('redo').onclick=redo;
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
-    if(drag){clearDrag();return;}
-    if(selected&&!document.querySelector('dialog[open]')){const f=selected;selected=null;render(f);}
+    if(drag){const focus={planId:drag.planId,blockId:drag.ids[0]};clearDrag();render(focus);return;}
+    if(selected&&!document.querySelector('dialog[open]')){const f={planId:selected.planId,blockId:selected.anchor};selected=null;render(f);}
   }
   const target=e.target;
   if(!e.ctrlKey&&!e.metaKey)return;
@@ -95,8 +117,9 @@ function ownerName(id){return id===null?'未割当':state.teachers.find(t=>t.id=
 function shortName(o){return o.grade+'年'+(o.label.trim()||o.name);}
 function fullName(o){return o.grade+'年 '+o.name;}
 function axisExtent(){
-  let max=2;
-  for(const p of state.plans)for(const v of summary(state,p.id).loads.values())max=Math.max(max,v);
+  // Keep lanes usable when every block is in the tray, without a load limit.
+  let max=Math.max(12,Math.ceil(requirements(state).periods/state.teachers.length));
+  for(const p of state.plans){const totals=summary(state,p.id);max=Math.max(max,Math.ceil((totals.assignedPeriods+totals.trayPeriods)/state.teachers.length));for(const v of totals.loads.values())max=Math.max(max,v);}
   // Also fit a single wide unassigned block without clipping.
   for(const p of state.plans)for(const b of p.blocks)if(b.teacherId===null)max=Math.max(max,findOffering(b.offeringId).periods);
   return Math.ceil(max/2)*2;
@@ -136,9 +159,9 @@ function makeRuler(){
 }
 function makeBlock(p,b,stats){
   const o=findOffering(b.offeringId),r=stats.rows.find(r=>r.id===o.id);
-  const active=selected?.planId===p.id&&selected?.blockId===b.id;
+  const active=selected?.planId===p.id&&selected.ids.has(b.id);
   const isExtra=r.excess>0;
-  const e=button('',evt=>selectBlock(p.id,b.id,evt.detail===0),'block grade-'+o.grade+(isExtra?' excess':'')+(active?' selected':''));
+  const e=button('',evt=>selectBlock(p.id,b.id,evt),'block grade-'+o.grade+(isExtra?' excess':'')+(active?' selected':''));
   e.draggable=true;e.dataset.blockId=b.id;e.dataset.planId=p.id;
   e.style.setProperty('--periods',o.periods);e.style.setProperty('--share',Math.min(100,o.periods/extent*100)+'%');
   const desc=fullName(o)+' '+o.periods+'コマ'+(isExtra?'（余分な組がある科目）':'');
@@ -148,11 +171,17 @@ function makeBlock(p,b,stats){
   // An actual fixed number of periods determines the size, not the text.
   e.append(element('span','block-label',shortName(o)));
   e.addEventListener('dragstart',evt=>{
-    drag={planId:p.id,blockId:b.id,owner:b.teacherId,periods:o.periods};
+    if(selected?.planId!==p.id||!selected.ids.has(b.id))selected={planId:p.id,ids:new Set([b.id]),anchor:b.id};
+    const ids=visualBlocks(state,p.id).filter(x=>selected.ids.has(x.id)).map(x=>x.id);
+    drag={planId:p.id,ids};
     if(evt.dataTransfer){evt.dataTransfer.effectAllowed='move';evt.dataTransfer.setData('text/plain',b.id);}
-    e.classList.add('dragging');msg(desc+'を移動中');
+    $('plans').querySelectorAll('.block').forEach(tile=>{
+      const on=tile.dataset.planId===p.id&&selected.ids.has(tile.dataset.blockId);
+      tile.classList.toggle('selected',on);tile.setAttribute('aria-pressed',String(on));tile.classList.toggle('dragging',on);
+    });
+    msg(ids.length+'組・'+groupPeriods(p.id,ids)+'コマを移動中');
   });
-  e.addEventListener('dragend',()=>{clearDrag();resize();});
+  e.addEventListener('dragend',()=>{if(drag){clearDrag();render({planId:p.id,blockId:b.id});}else resize();});
   return e;
 }
 function makeZone(p,id,stats,isTray=false){
@@ -168,11 +197,17 @@ function makeZone(p,id,stats,isTray=false){
     const before=getBefore(zone,evt.clientX,evt.clientY);
     zone.classList.add('active');
     if(before)before.classList.add('insertion-before');else zone.classList.add('insertion-end');
-    const from=drag.owner,to=id;
-    if(from!==to){
-      const sums=summary(state,p.id),fromN=from===null?sums.trayPeriods:sums.loads.get(from),toN=to===null?sums.trayPeriods:sums.loads.get(to);
-      $('message').textContent=ownerName(from)+' '+fromN+'→'+(fromN-drag.periods)+'　'+ownerName(to)+' '+toN+'→'+(toN+drag.periods)+' コマ';
+    const sums=summary(state,p.id),deltas=new Map();
+    for(const blockId of drag.ids){
+      const b=findBlock(p.id,blockId);if(!b||b.teacherId===id)continue;
+      const k=findOffering(b.offeringId).periods;
+      deltas.set(b.teacherId,(deltas.get(b.teacherId)||0)-k);deltas.set(id,(deltas.get(id)||0)+k);
     }
+    const info=[...deltas].filter(([,v])=>v).map(([owner,v])=>{
+      const n=owner===null?sums.trayPeriods:sums.loads.get(owner);
+      return ownerName(owner)+' '+n+'→'+(n+v);
+    });
+    $('message').textContent=drag.ids.length+'組・'+groupPeriods(p.id,drag.ids)+'コマ　'+info.join('　');
   });
   zone.addEventListener('dragleave',evt=>{
     if(!zone.contains(evt.relatedTarget)){zone.classList.remove('active','insertion-end');zone.querySelectorAll('.insertion-before').forEach(el=>el.classList.remove('insertion-before'));}
@@ -182,12 +217,12 @@ function makeZone(p,id,stats,isTray=false){
     evt.preventDefault();
     const before=getBefore(zone,evt.clientX,evt.clientY)?.dataset.blockId??null;
     const current=drag;clearDrag();
-    move(p.id,current.blockId,id,before);
+    move(p.id,current.ids,id,before);
   });
   return zone;
 }
 function getBefore(zone,x,y){
-  const tiles=[...zone.querySelectorAll(':scope > .block')].filter(e=>e.dataset.blockId!==drag?.blockId);
+  const tiles=[...zone.querySelectorAll(':scope > .block')].filter(e=>!drag?.ids.includes(e.dataset.blockId));
   for(const e of tiles){
     const r=e.getBoundingClientRect();
     if(y<r.top || (y<=r.bottom && x<r.left+r.width/2))return e;
@@ -202,35 +237,57 @@ function clearDrag(){
   drag=null;clearMarkers();document.querySelectorAll('.block.dragging').forEach(e=>e.classList.remove('dragging'));
   msg('');
 }
-function move(planId,blockId,owner,before=null){
-  const b=findBlock(planId,blockId);if(!b)return;
-  const o=findOffering(b.offeringId);
-  if(perform(()=>moveBlock(state,planId,blockId,owner,before),shortName(o)+'を'+ownerName(owner)+'へ移動',{planId,blockId}))return;
-  resize();
+function groupPeriods(planId,ids){return ids.reduce((n,id)=>{const b=findBlock(planId,id);return n+(b?findOffering(b.offeringId).periods:0);},0);}
+function move(planId,ids,owner,before=null){
+  if(!ids.length)return;
+  const label=ids.length+'組・'+groupPeriods(planId,ids)+'コマを'+ownerName(owner)+'へ移動';
+  if(perform(()=>moveBlocks(state,planId,ids,owner,before),label,{planId,blockId:ids[0]}))return;
+  render({planId,blockId:ids[0]});
 }
-function selectBlock(planId,blockId,keyboard=false){
-  const focus={planId,blockId};
-  if(selected?.planId===planId&&selected.blockId===blockId){selected=null;render(focus);return;}
-  selected=focus;render(keyboard?{selectionPlan:planId}:focus);
+function selectBlock(planId,blockId,evt){
+  const same=selected?.planId===planId;
+  const toggle=evt.ctrlKey||evt.metaKey;
+  const shift=evt.shiftKey;
+  let ids=same?new Set(selected.ids):new Set(),anchor=same?selected.anchor:blockId;
+  if(shift&&same&&anchor){
+    const order=visualBlocks(state,planId).map(b=>b.id),a=order.indexOf(anchor),b=order.indexOf(blockId);
+    if(a>=0&&b>=0){if(!toggle)ids.clear();for(const id of order.slice(Math.min(a,b),Math.max(a,b)+1))ids.add(id);}
+    else{ids=new Set([blockId]);anchor=blockId;}
+  }else if(toggle&&same){
+    if(ids.has(blockId)){ids.delete(blockId);if(anchor===blockId)anchor=[...ids].at(-1)??null;}
+    else{ids.add(blockId);anchor=blockId;}
+  }else{ids=new Set([blockId]);anchor=blockId;}
+  selected=ids.size?{planId,ids,anchor}:null;
+  render(evt.detail===0&&!shift&&!toggle&&selected?{selectionPlan:planId}:{planId,blockId});
+}
+function canAssign(p,ids,stats){
+  const incoming=new Map();
+  for(const id of ids){const b=findBlock(p.id,id);if(b?.teacherId===null)incoming.set(b.offeringId,(incoming.get(b.offeringId)||0)+1);}
+  for(const [id,count] of incoming){const r=stats.rows.find(x=>x.id===id);if(r.required!==null&&r.assigned+count>r.required)return false;}
+  return true;
 }
 function makeSelection(p,stats){
   if(selected?.planId!==p.id)return null;
-  const b=findBlock(p.id,selected.blockId);if(!b)return null;
-  const o=findOffering(b.offeringId),r=stats.rows.find(r=>r.id===o.id),strip=element('div','selection-strip');
-  strip.dataset.selectionPlan=p.id;
-  strip.append(element('p','',shortName(o)+' '+o.periods+'コマ →'));
+  const ids=visualBlocks(state,p.id).filter(b=>selected.ids.has(b.id)).map(b=>b.id);
+  if(!ids.length)return null;
+  const group=ids.map(id=>findBlock(p.id,id)),single=group.length===1?group[0]:null;
+  const strip=element('div','selection-strip');strip.dataset.selectionPlan=p.id;
+  strip.append(element('p','',single?shortName(findOffering(single.offeringId))+' '+groupPeriods(p.id,ids)+'コマ →':ids.length+'組・'+groupPeriods(p.id,ids)+'コマを選択 →'));
+  const allowed=canAssign(p,ids,stats);
   for(const t of state.teachers){
-    const item=button(t.name+'へ',()=>move(p.id,b.id,t.id));
-    item.disabled=b.teacherId===t.id || (b.teacherId===null&&r.required!==null&&r.assigned>=r.required);
+    const item=button(t.name+'へ',()=>move(p.id,ids,t.id));
+    item.disabled=group.every(b=>b.teacherId===t.id)||!allowed;
+    if(!allowed)item.title='必要な組数を超えるため移動できません。';
     strip.append(item);
   }
-  const tray=button('未割当へ',()=>move(p.id,b.id,null));tray.disabled=b.teacherId===null;strip.append(tray);
-  if(r.excess>0)strip.append(button('余分な組を削除',()=>{
-    perform(()=>removeExcess(state,p.id,b.id),shortName(o)+'の余分なブロックを削除');
-    const head=$('plans').querySelector('[data-plan-card="'+p.id+'"] .plan-tools button');
-    head?.focus();
-  },'danger'));
-  strip.append(button('選択解除',()=>{selected=null;render({planId:p.id,blockId:b.id});}));
+  const tray=button('未割当へ',()=>move(p.id,ids,null));tray.disabled=group.every(b=>b.teacherId===null);strip.append(tray);
+  if(single){
+    const r=stats.rows.find(r=>r.id===single.offeringId),o=findOffering(single.offeringId);
+    if(r.excess>0)strip.append(button('余分な組を削除',()=>{
+      perform(()=>removeExcess(state,p.id,single.id),shortName(o)+'の余分なブロックを削除');focusPlanTool(p.id,0);
+    },'danger'));
+  }
+  strip.append(button('選択解除',()=>{selected=null;render({planId:p.id,blockId:ids[0]});}));
   return strip;
 }
 function focusPlanTool(id,index){
@@ -251,7 +308,10 @@ function createPlan(p){
     if(confirm('「'+p.name+'」を削除しますか？　ほかの案はそのままです。') && perform(()=>deletePlan(state,p.id),'案を削除しました'))
       focusPlanTool(state.plans[Math.min(i,state.plans.length-1)].id,0);
   },'danger');del.disabled=state.plans.length===1;
-  tools.append(dup,rename,del);header.append(title,tools);card.append(header);
+  const reset=button('全て未割当に',()=>{
+    if(perform(()=>resetPlan(state,p.id),'「'+p.name+'」をすべて未割当に戻しました'))focusPlanTool(p.id,0);
+  },'reset-plan');reset.disabled=p.blocks.every(b=>b.teacherId===null);
+  tools.append(dup,rename,reset,del);header.append(title,tools);card.append(header);
   const warnings=markWarnings(p,stats);if(warnings)card.append(warnings);
   card.append(makeRuler());
   for(const t of state.teachers){
@@ -271,6 +331,10 @@ function render(focus=null){
   $('requirements-label').textContent=r.unknown?'判明している授業':'必要な授業';
   $('required-groups').textContent=r.groups+'組'+(r.unknown?'・'+r.unknown+'科目未定':'');
   $('sample-badge').hidden=JSON.stringify(state)!==SAMPLE;
+  const setSelect=$('set-select');
+  setSelect.replaceChildren(...documentState.sets.map(s=>{const opt=element('option','',s.name);opt.value=s.id;return opt;}));
+  setSelect.value=documentState.selectedSetId;
+  $('print-set-name').textContent=selectedSet(documentState).name;
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
   $('undo').title=undoStack.length?undoStack.at(-1).label:'';
   $('redo').title=redoStack.length?redoStack.at(-1).label:'';
@@ -338,24 +402,109 @@ function offerRows(focusIndex=-1){
   });
   offerSum();if(focusIndex>=0)body.children[focusIndex]?.querySelector('input')?.focus();
 }
-$('edit-offerings').onclick=()=>{offerDraft=state.offerings.map(rawOffer);$('offer-error').textContent='';offerRows();$('offer-dialog').showModal();};
+$('edit-offerings').onclick=()=>{
+  offerDraft=state.offerings.map(rawOffer);offerOriginal=JSON.stringify(offerDraft);
+  $('offer-error').textContent='';$('sheet-busy').textContent='';offerRows();$('offer-dialog').showModal();
+};
 $('add-offering').onclick=()=>{offerDraft.push({id:null,name:'',label:'',grade:'1',periods:'',groups:''});offerRows(offerDraft.length-1);};
+$('blank-offerings').onclick=()=>{
+  cancelSheetWork();offerDraft=[];offerRows();$('offer-error').textContent='表を空にしました。反映するまで現在の配置は変わりません。';
+};
 $('offer-form').addEventListener('submit',evt=>{
   evt.preventDefault();$('offer-error').textContent='';
   try{
     const parsed=offerDraft.map(d=>({id:d.id,...parseOffer(d)}));
-    const removed=state.offerings.filter(o=>!parsed.some(p=>p.id===o.id));
-    const num=state.plans.reduce((n,p)=>n+p.blocks.filter(b=>removed.some(o=>o.id===b.offeringId)).length,0);
-    if(removed.length && !confirm(removed.map(o=>o.name).join('、')+'を科目表から削除します。すべての案で該当する'+num+'個のブロックも削除します。よろしいですか？'))return;
-    let n=state;
-    for(const o of removed)n=deleteOffering(n,o.id);
-    for(const d of parsed){
-      const {id,...data}=d;
-      if(id!==null)n=editOffering(n,id,data);else n=addOffering(n,data);
-    }
-    $('offer-dialog').close();change(n,'科目表を変更しました');
+    const preview=previewReplacement(state,parsed);
+    if(preview.removed.length && !confirm(preview.removed.map(o=>o.name).join('、')+'を科目表から削除します。選択中の教科セットの全案で該当する'+preview.removedBlocks+'個のブロックも削除します。よろしいですか？'))return;
+    const n=replaceOfferings(state,parsed);
+    change(n,'科目表を変更しました');$('offer-dialog').close();
   }catch(e){$('offer-error').textContent=e.message;}
 });
+function cancelSheetWork(){
+  importSerial++;if(workerCancel)workerCancel();workerCancel=null;
+  $('open-sheet').disabled=false;$('sheet-busy').textContent='';
+}
+$('offer-dialog').addEventListener('close',()=>{cancelSheetWork();importDraft=null;});
+$('blank-offerings').addEventListener('click',()=>{$('offer-error').classList.remove('error');});
+$('open-sheet').onclick=()=>$('sheet-input').click();
+function excelWorker(bytes){
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker('./xlsx-worker.js');
+    let done=false;
+    const finish=(error,value)=>{
+      if(done)return;done=true;clearTimeout(timer);worker.terminate();workerCancel=null;
+      error?reject(new Error(error)):resolve(value);
+    };
+    const timer=setTimeout(()=>finish('Excelの読み込みに時間がかかりすぎました。科目表だけのファイルをお試しください。'),10000);
+    workerCancel=()=>finish('読み込みをキャンセルしました。');
+    worker.onmessage=e=>e.data.error?finish(e.data.error):finish(null,e.data.sheets);
+    worker.onerror=()=>finish('Excelを読み込めませんでした。');
+    worker.postMessage(bytes,[bytes]);
+  });
+}
+$('sheet-input').addEventListener('change',async()=>{
+  const file=$('sheet-input').files[0];$('sheet-input').value='';if(!file)return;
+  cancelSheetWork();const serial=importSerial, setId=documentState.selectedSetId;
+  $('open-sheet').disabled=true;$('sheet-busy').textContent='読み込み中…';$('offer-error').textContent='';
+  try{
+    if(file.size>MAX_TABLE_BYTES)throw new Error('ファイルが大きすぎます（4MB以内）。');
+    const bytes=await file.arrayBuffer();
+    if(serial!==importSerial||setId!==documentState.selectedSetId||!$('offer-dialog').open)return;
+    let sheets;
+    if(/\.csv$/i.test(file.name))sheets=[{name:'CSV',...parseTable(parseCSV(decodeCSV(new Uint8Array(bytes))))}];
+    else if(/\.xlsx$/i.test(file.name))sheets=await excelWorker(bytes);
+    else throw new Error('CSVまたは .xlsx ファイルを選んでください。');
+    if(serial!==importSerial||setId!==documentState.selectedSetId||!$('offer-dialog').open)return;
+    importDraft={setId,sheets};
+    $('sheet-filename').textContent=file.name;
+    const opts=sheets.map((sheet,i)=>{const o=element('option','',sheet.name+(sheet.error?'（取込不可）':''));o.value=String(i);return o;});
+    $('sheet-select').replaceChildren(...opts);
+    const entry=sheets.findIndex(s=>s.name==='入力用');$('sheet-select').value=String(entry>=0?entry:0);
+    $('import-set-name').value=suggestedName(documentState,file.name.replace(/\.[^.]+$/,''));
+    updateSheetPreview();$('sheet-dialog').showModal();
+  }catch(e){if(serial===importSerial)$('offer-error').textContent=e.message;}
+  finally{if(serial===importSerial){$('open-sheet').disabled=false;$('sheet-busy').textContent='';}}
+});
+function chosenSheet(){return importDraft?.sheets[Number($('sheet-select').value)];}
+function updateSheetPreview(){
+  const sheet=chosenSheet(),table=$('sheet-preview');
+  table.replaceChildren();$('sheet-current-name').textContent='現在の「'+selectedSet(documentState).name+'」';
+  $('sheet-create').disabled=true;$('sheet-replace').disabled=true;
+  if(!sheet||sheet.error){$('sheet-summary').textContent='読み込めません';$('sheet-warning').textContent=sheet?.error??'シートを選んでください。';$('sheet-delta').textContent='科目表を確認してください。';return;}
+  const rows=sheet.rows;for(const r of rows){const tr=element('tr');for(const v of [r.name,r.grade+'年',r.periods,r.groups===null?'未定':r.groups===0?'0（担当なし）':r.groups,r.label??''])tr.append(element('td','',String(v)));table.append(tr);}
+  const groups=rows.reduce((n,r)=>n+(r.groups??0),0),periods=rows.reduce((n,r)=>n+r.periods*(r.groups??0),0),unknown=rows.filter(r=>r.groups===null).length;
+  $('sheet-summary').textContent=rows.length+'科目・'+groups+'組・'+periods+'コマ'+(unknown?'（未定'+unknown+'科目）':'');
+  $('sheet-create').disabled=false;
+  let warning=(sheet.warnings||[]).join('\n');
+  try{
+    const matches=matchRows(state.offerings,rows),prev=previewReplacement(state,matches);
+    $('sheet-delta').textContent='配置維持 '+prev.retained+'科目・追加 '+prev.added+'科目・削除 '+prev.removed.length+'科目'+(prev.removedBlocks?'（'+prev.removedBlocks+'ブロック）':'');
+    $('sheet-replace').disabled=false;
+  }catch(e){$('sheet-delta').textContent=e.message;}
+  $('sheet-warning').textContent=warning;
+}
+$('sheet-select').onchange=updateSheetPreview;
+function checkImportedTarget(){
+  if(!importDraft||importDraft.setId!==documentState.selectedSetId||!$('offer-dialog').open)throw new Error('読み込み先が変わりました。もう一度読み込んでください。');
+  const s=chosenSheet();if(!s||s.error)throw new Error('有効な科目表を選んでください。');return s.rows;
+}
+$('sheet-create').onclick=()=>{
+  try{
+    const rows=checkImportedTarget();
+    if(JSON.stringify(offerDraft)!==offerOriginal&&!confirm('現在の科目表の編集中の変更は反映せず、新しい教科セットを作りますか？'))return;
+    const nextWorkspace=replaceOfferings(emptyWorkspace(),matchRows([],rows));
+    const next=createSet(documentState,$('import-set-name').value,nextWorkspace);
+    $('sheet-dialog').close();$('offer-dialog').close();changeDocument(next,'新しい教科セットを作りました');
+  }catch(e){$('sheet-warning').textContent=e.message;}
+};
+$('sheet-replace').onclick=()=>{
+  try{
+    const rows=checkImportedTarget();
+    if(JSON.stringify(offerDraft)!==offerOriginal&&!confirm('編集中の科目表を読み込んだ内容で置き換えますか？　まだ配置には反映しません。'))return;
+    offerDraft=matchRows(state.offerings,rows).map(rawOffer);
+    $('sheet-dialog').close();offerRows();$('offer-error').textContent='読み込んだ表を確認し、「変更を反映」で配置に反映します。';
+  }catch(e){$('sheet-warning').textContent=e.message;}
+};
 function teacherRows(focusIndex=-1){
   const target=$('teacher-rows');target.replaceChildren();
   teacherDraft.forEach((d,i)=>{
@@ -378,51 +527,95 @@ $('teacher-form').addEventListener('submit',evt=>{
     let n=state;
     for(const d of teacherDraft){if(d.id===null)n=addTeacher(n,d.name);else n=renameTeacher(n,d.id,d.name);}
     for(const t of removed)n=removeTeacher(n,t.id);
-    $('teacher-dialog').close();change(n,'先生の一覧を変更しました');
+    change(n,'先生の一覧を変更しました');$('teacher-dialog').close();
   }catch(e){$('teacher-error').textContent=e.message;}
 });
 function openName(id){renameId=id;$('plan-name').value=findPlan(id).name;$('name-error').textContent='';$('name-dialog').showModal();$('plan-name').select();}
 $('name-form').addEventListener('submit',e=>{
   e.preventDefault();try{
     const n=renamePlan(state,renameId,$('plan-name').value);
-    $('name-dialog').close();change(n,'案の名前を変更しました');focusPlanTool(renameId,1);
+    change(n,'案の名前を変更しました');$('name-dialog').close();focusPlanTool(renameId,1);
   }catch(err){$('name-error').textContent=err.message;}
 });
 document.querySelectorAll('[data-close]').forEach(e=>e.onclick=()=>$(e.dataset.close).close());
 
+$('set-select').onchange=()=>{
+  try{changeDocument(selectSet(documentState,$('set-select').value),'教科セットを切り替えました');}
+  catch(e){msg(e.message,true);render();}
+};
+$('manage-sets').onclick=()=>{
+  const current=selectedSet(documentState);
+  $('set-info').textContent=documentState.sets.length+'セット／選択中 '+current.name+'（'+current.workspace.plans.length+'案）';
+  $('set-name').value=current.name;$('new-set-name').value=suggestedName(documentState,'教科セット');
+  $('delete-set').disabled=documentState.sets.length===1;$('set-error').textContent='';$('set-dialog').showModal();
+};
+$('rename-set').onclick=()=>{
+  try{const next=renameSet(documentState,documentState.selectedSetId,$('set-name').value);
+    $('set-dialog').close();changeDocument(next,'セットの名前を変更しました');}
+  catch(e){$('set-error').textContent=e.message;}
+};
+$('add-set').onclick=()=>{
+  try{const next=createSet(documentState,$('new-set-name').value,emptyWorkspace());$('set-dialog').close();changeDocument(next,'新しい教科セットを作りました');}
+  catch(e){$('set-error').textContent=e.message;}
+};
+$('delete-set').onclick=()=>{
+  try{
+    const current=selectedSet(documentState);
+    if(!confirm('「'+current.name+'」（'+current.workspace.plans.length+'案）を教科セットごと削除しますか？　この操作は元に戻せません。必要なら先に全体をファイルに保存してください。'))return;
+    const next=deleteSet(documentState,current.id);histories.delete(current.id);
+    $('set-dialog').close();changeDocument(next,'教科セットを削除しました');
+  }catch(e){$('set-error').textContent=e.message;}
+};
+
 $('save-file').onclick=()=>{
   try{
-    const blob=new Blob([toJSON(state)],{type:'application/json'}),url=URL.createObjectURL(blob),a=element('a');
+    const blob=new Blob([toBackup(documentState)],{type:'application/json'}),url=URL.createObjectURL(blob),a=element('a');
     const d=new Date(),stamp=d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0')+String(d.getSeconds()).padStart(2,'0');
-    a.href=url;a.download='KomaNarabe_'+stamp+'.json';document.body.append(a);a.click();a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);msg('ファイルの保存を開始しました');
+    a.href=url;a.download='KomaNarabe_全体_'+stamp+'.json';document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);msg('全教科セットのファイル保存を開始しました');
   }catch(e){msg(e.message,true);}
 };
 $('open-file').onclick=()=>$('file-input').click();
 $('file-input').addEventListener('change',async()=>{
   const file=$('file-input').files[0];$('file-input').value='';if(!file)return;
   try{
-    if(file.size>4_000_000)throw new Error('ファイルが大きすぎます。');
-    const next=fromJSON(await file.text()),r=requirements(next);
-    // Import is a document replacement, not an ordinary board edit.
-    // If saved content changed, ask about that actual replacement too.
-    let expected=null, available=true;
+    if(file.size>MAX_BACKUP_BYTES)throw new Error('ファイルが大きすぎます。');
+    const next=loadBackup(await file.text());
+    if(next.kind==='legacy'){
+      legacyDraft={workspace:next.workspace,target:documentState.selectedSetId};
+      $('legacy-name').value=suggestedName(documentState,file.name.replace(/\.json$/i,''));
+      $('legacy-target').textContent='置き換え先：「'+selectedSet(documentState).name+'」の科目・先生・案をすべて復元します。';
+      $('legacy-error').textContent='';$('legacy-dialog').showModal();return;
+    }
+    let expected=null,available=true;
     try{expected=localStorage.getItem(KEY);}catch{available=false;}
     const conflict=available&&expected!==stored;
-    const prompt='読み込むデータ：'+next.plans.length+'案・'+r.periods+'コマ'+(r.unknown?'（未定あり）':'')+'。今のデータと置き換えますか？　必要なら先に現在のデータをファイルに保存してください。'+(conflict?' 別のタブで更新された保存データも置き換えます。':'');
+    const prompt='現在の'+documentState.sets.length+'セットを、ファイル内の'+next.document.sets.length+'セットで全て置き換えますか？　必要なら先に現在の全体データを保存してください。'+(conflict?' 別のタブで更新された保存データも置き換えます。':'');
     if(!confirm(prompt))return;
-    state=next;undoStack=[];redoStack=[];selected=null;
-    if(available)persist(true,expected);
-    else{savePaused=true;saveProblem='自動保存を利用できません。ファイルに保存してください。';}
-    render();msg('ファイルを読み込みました');
+    documentState=next.document;histories.clear();syncSet();clearDrag();
+    if(available)persist(true,expected);else{savePaused=true;saveProblem='自動保存を利用できません。全体をファイルに保存してください。';}
+    render();msg('全体データを読み込みました');
   }catch(e){msg('読み込めませんでした。'+(e.message||''),true);}
 });
+$('legacy-new').onclick=()=>{
+  try{if(!legacyDraft||legacyDraft.target!==documentState.selectedSetId)throw new Error('読み込み先を選び直してください。');
+    const next=restoreLegacy(documentState,legacyDraft.workspace,'new',$('legacy-name').value);$('legacy-dialog').close();changeDocument(next,'旧版データを新しいセットとして追加しました');}
+  catch(e){$('legacy-error').textContent=e.message;}
+};
+$('legacy-replace').onclick=()=>{
+  try{if(!legacyDraft||legacyDraft.target!==documentState.selectedSetId)throw new Error('読み込み先を選び直してください。');
+    if(!confirm('「'+selectedSet(documentState).name+'」の先生・科目・案をすべて旧版データで置き換えますか？　必要なら先に全体を保存してください。'))return;
+    const next=restoreLegacy(documentState,legacyDraft.workspace,'replace');histories.delete(documentState.selectedSetId);$('legacy-dialog').close();changeDocument(next,'旧版データでセットを置き換えました');}
+  catch(e){$('legacy-error').textContent=e.message;}
+};
+$('legacy-dialog').addEventListener('close',()=>{legacyDraft=null;});
 $('reset').onclick=()=>{
-  if(!confirm('このアプリの保存データを消し、お試しデータに戻しますか？　この操作は元に戻せません。'))return;
-  try{
-    localStorage.removeItem(KEY);stored=null;savePaused=false;saveProblem='';
-  }catch{msg('保存データを消せませんでした。ブラウザの設定を確認してください。',true);return;}
-  state=seed();selected=null;undoStack=[];redoStack=[];document.querySelector('.more-menu').open=false;render();msg('お試しデータに戻しました');
+  if(!confirm('このアプリの全'+documentState.sets.length+'教科セットの保存データを消し、お試しデータに戻しますか？　この操作は元に戻せません。'))return;
+  try{localStorage.removeItem(KEY);stored=null;savePaused=false;saveProblem='';}
+  catch{msg('保存データを消せませんでした。ブラウザの設定を確認してください。',true);return;}
+  documentState=newDocument();histories.clear();syncSet();document.querySelector('.more-menu').open=false;render();msg('お試しデータに戻しました');
 };
 $('print').onclick=()=>window.print();
+// Migrate only after full validation; a failed setItem leaves the v1 bytes intact.
+if(migrated)persist();
 render();

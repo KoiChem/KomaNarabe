@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>コマならべ｜KomaNarabe</title>
   <link rel="stylesheet" href="./style.css">
   <link rel="icon" href="data:,">
@@ -16,13 +17,13 @@
       </div>
       <div class="file-tools">
         <span id="save-status" class="save-status" role="status"></span>
-        <button id="save-file" type="button">ファイルに保存</button>
-        <button id="open-file" type="button">読み込む</button>
+        <button id="save-file" type="button">全体を保存</button>
+        <button id="open-file" type="button">全体を読み込む</button>
         <button id="print" type="button">印刷</button>
         <details class="more-menu">
           <summary>その他</summary>
           <div class="menu-panel">
-            <button id="reset" type="button">データを消してサンプルに戻す</button>
+            <button id="reset" type="button">全教科セットを消してサンプルに戻す</button>
             <p>このブラウザに保存されます。共有PCでは先生の名前に記号などを使い、必要がなくなったらデータを消してください。</p>
           </div>
         </details>
@@ -31,6 +32,12 @@
     </header>
     <main>
       <section class="toolbar" aria-label="授業の条件と操作">
+        <div class="set-controls">
+          <label for="set-select">教科セット</label>
+          <select id="set-select" aria-label="教科セット"></select>
+          <button id="manage-sets" type="button">管理</button>
+        </div>
+        <span id="print-set-name"></span>
         <div class="requirement">
           <span id="requirements-label">必要な授業</span>
           <strong id="required-periods">47<small> コマ</small></strong>
@@ -47,7 +54,7 @@
         </div>
       </section>
       <div class="guide-row">
-        <p>ブロックをドラッグ、またはクリックして移動</p>
+        <p>ドラッグで移動　Shiftで範囲選択・Ctrl / ⌘で個別選択</p>
         <div class="legend" aria-label="学年の色"><span><i class="grade-1"></i>1年</span><span><i class="grade-2"></i>2年</span><span><i class="grade-3"></i>3年</span></div>
       </div>
       <p id="message" class="message" role="status" aria-live="polite"></p>
@@ -59,8 +66,15 @@
   <dialog id="offer-dialog" aria-labelledby="offer-title">
     <form id="offer-form">
       <div class="dialog-header">
-        <div><h2 id="offer-title">科目を編集</h2><p>科目表の変更はすべての案に反映されます。組数の空欄は未定です。</p></div>
+        <div><h2 id="offer-title">科目を編集</h2><p>科目表の変更は選択中の教科セットの全案に反映されます。空欄は未定、0組は担当なしです。</p></div>
         <button type="button" class="close-dialog" data-close="offer-dialog" aria-label="閉じる">×</button>
+      </div>
+      <div class="import-tools">
+        <button id="open-sheet" type="button">CSV・Excelを読み込む</button>
+        <a class="button-link" href="./templates/KomaNarabe-input.xlsx" download="コマならべ_科目入力ひな型.xlsx">Excelひな型を保存</a>
+        <button id="blank-offerings" class="danger" type="button">科目表を空にする</button>
+        <span id="sheet-busy" role="status"></span>
+        <input id="sheet-input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
       </div>
       <div class="dialog-scroll">
         <table class="editor-table">
@@ -79,7 +93,7 @@
   <dialog id="teacher-dialog" aria-labelledby="teacher-title">
     <form id="teacher-form">
       <div class="dialog-header">
-        <div><h2 id="teacher-title">先生を編集</h2><p>変更はすべての案に反映されます。</p></div>
+        <div><h2 id="teacher-title">先生を編集</h2><p>変更は選択中の教科セットの全案に反映されます。</p></div>
         <button type="button" class="close-dialog" data-close="teacher-dialog" aria-label="閉じる">×</button>
       </div>
       <div class="dialog-scroll">
@@ -97,6 +111,34 @@
       <p id="name-error" role="alert" class="error-text"></p>
       <div class="dialog-actions"><button type="button" data-close="name-dialog">キャンセル</button><button class="primary" type="submit">変更</button></div>
     </form>
+  </dialog>
+  <dialog id="set-dialog" aria-labelledby="set-title">
+    <div class="dialog-header"><h2 id="set-title">教科セットを管理</h2><button type="button" class="close-dialog" data-close="set-dialog" aria-label="閉じる">×</button></div>
+    <p id="set-info" class="dialog-note"></p>
+    <div class="set-edit-row"><label for="set-name">選択中のセット名</label><input id="set-name" maxlength="80"><button id="rename-set" type="button">名前変更</button></div>
+    <div class="set-edit-row"><label for="new-set-name">新しいセット名</label><input id="new-set-name" maxlength="80"><button id="add-set" class="primary" type="button">＋ 新規作成</button></div>
+    <p id="set-error" class="error-text" role="alert"></p>
+    <div class="dialog-actions"><button id="delete-set" class="danger" type="button">選択中のセットを削除</button><button type="button" data-close="set-dialog">閉じる</button></div>
+  </dialog>
+  <dialog id="sheet-dialog" aria-labelledby="sheet-title">
+    <div class="dialog-header"><div><h2 id="sheet-title">科目表の読み込み確認</h2><p id="sheet-filename"></p></div><button type="button" class="close-dialog" data-close="sheet-dialog" aria-label="閉じる">×</button></div>
+    <label class="sheet-select-label" for="sheet-select">シート</label><select id="sheet-select"></select>
+    <p id="sheet-summary" class="sheet-summary"></p>
+    <div class="sheet-preview-wrap"><table class="editor-table"><thead><tr><th>科目名</th><th>学年</th><th>コマ/組</th><th>組数</th><th>略称</th></tr></thead><tbody id="sheet-preview"></tbody></table></div>
+    <p id="sheet-warning" class="sheet-warning" role="status"></p>
+    <div class="sheet-targets">
+      <section class="sheet-target"><h3>新しい教科セット</h3><p>先生A・B・C、案1。全コマ未割当。</p><label for="import-set-name" class="sr-only">新しい教科セット名</label><input id="import-set-name" maxlength="80"><button id="sheet-create" class="primary" type="button">新規セットを作る</button></section>
+      <section class="sheet-target"><h3 id="sheet-current-name"></h3><p id="sheet-delta"></p><button id="sheet-replace" type="button">選択中のセットを置き換える</button></section>
+    </div>
+    <div class="dialog-actions"><button type="button" data-close="sheet-dialog">キャンセル</button></div>
+  </dialog>
+  <dialog id="legacy-dialog" aria-labelledby="legacy-title">
+    <div class="dialog-header"><h2 id="legacy-title">旧版のデータを読み込む</h2><button type="button" class="close-dialog" data-close="legacy-dialog" aria-label="閉じる">×</button></div>
+    <p class="dialog-note">旧版のデータには1つの教科セット分の科目・先生・案が入っています。</p>
+    <label for="legacy-name" class="name-label">新しいセット名</label><input id="legacy-name" maxlength="80">
+    <p id="legacy-target" class="dialog-note"></p>
+    <p id="legacy-error" class="error-text" role="alert"></p>
+    <div class="dialog-actions"><button type="button" data-close="legacy-dialog">キャンセル</button><button id="legacy-replace" type="button">選択中のセットを置き換える</button><button id="legacy-new" class="primary" type="button">新規セットとして追加</button></div>
   </dialog>
   <script type="module" src="./app.js"></script>
 </body>

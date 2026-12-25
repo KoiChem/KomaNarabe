@@ -210,3 +210,42 @@ export function fromJSON(raw){
     plans:s.plans.map(({id,name,blocks})=>({id,name,blocks:blocks.map(({id,offeringId,teacherId})=>({id,offeringId,teacherId}))}))
   };
 }
+
+// Visible lane order: teachers left-to-right within each lane, tray last.
+export function visualBlocks(s,planId){
+  const p=plan(s,planId);
+  return [...s.teachers.map(t=>t.id),null].flatMap(id=>p.blocks.filter(b=>b.teacherId===id));
+}
+export function resetPlan(s,planId){
+  return change(s,c=>{
+    const p=plan(c,planId);
+    const existing=p.blocks.filter(b=>b.teacherId===null);
+    const assigned=visualBlocks(c,planId).filter(b=>b.teacherId!==null);
+    p.blocks=[...existing,...assigned];for(const b of p.blocks)b.teacherId=null;
+  });
+}
+export function moveBlocks(s,planId,ids,teacherId,beforeId=null){
+  return change(s,c=>{
+    const p=plan(c,planId);
+    ok(Array.isArray(ids)&&ids.length>0&&unique(ids),'選択したブロックを確認してください。');
+    const chosen=new Set(ids), group=visualBlocks(c,planId).filter(b=>chosen.has(b.id));
+    ok(group.length===ids.length,'ブロックが見つかりません。');
+    ok(teacherId===null||c.teachers.some(t=>t.id===teacherId),'移動先が見つかりません。');
+    if(beforeId!==null)ok(p.blocks.some(b=>b.id===beforeId&&b.teacherId===teacherId&&!chosen.has(b.id)),'挿入先が見つかりません。');
+    if(teacherId!==null){
+      const incoming=new Map();
+      for(const b of group)if(b.teacherId===null)incoming.set(b.offeringId,(incoming.get(b.offeringId)||0)+1);
+      for(const [id,count] of incoming){
+        const o=offering(c,id), assigned=p.blocks.filter(b=>b.offeringId===id&&b.teacherId!==null).length;
+        ok(o.groups===null||assigned+count<=o.groups, o.name+'が必要な組数を超えるため、まとめて移動できません。');
+      }
+    }
+    p.blocks=p.blocks.filter(b=>!chosen.has(b.id));
+    for(const b of group)b.teacherId=teacherId;
+    if(beforeId!==null)p.blocks.splice(p.blocks.findIndex(b=>b.id===beforeId),0,...group);
+    else{
+      const last=p.blocks.findLastIndex(b=>b.teacherId===teacherId);
+      p.blocks.splice(last===-1?p.blocks.length:last+1,0,...group);
+    }
+  });
+}
