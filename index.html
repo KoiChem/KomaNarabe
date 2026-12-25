@@ -19,7 +19,7 @@
         <span id="save-status" class="save-status" role="status"></span>
         <button id="save-file" type="button">全体を保存</button>
         <button id="open-file" type="button">全体を読み込む</button>
-        <button id="print" type="button">印刷</button>
+        <button id="print" type="button">印刷・PDF（1案）</button>
         <details class="more-menu">
           <summary>その他</summary>
           <div class="menu-panel">
@@ -60,6 +60,7 @@
       <p id="message" class="message" role="status" aria-live="polite"></p>
       <div id="boards-scroll" class="boards-scroll" tabindex="0" aria-label="案の比較（横にスクロールできます）">
         <div id="plans" class="plans"></div>
+        <p id="print-empty" hidden>印刷する案が選択されていません。</p>
       </div>
     </main>
   </div>
@@ -78,7 +79,7 @@
       </div>
       <div class="dialog-scroll">
         <table class="editor-table">
-          <thead><tr><th>科目名</th><th>略称（任意）</th><th>学年</th><th>コマ/組</th><th>組数</th><th>総コマ</th><th><span class="sr-only">削除</span></th></tr></thead>
+          <thead><tr><th scope="col" id="sort-name-col" aria-sort="none"><button id="sort-name" class="sort-heading" type="button">科目名 <span aria-hidden="true">↕</span></button></th><th scope="col">略称（任意）</th><th scope="col" id="sort-grade-col" aria-sort="none"><button id="sort-grade" class="sort-heading" type="button">学年 <span aria-hidden="true">↕</span></button></th><th scope="col">コマ/組</th><th scope="col">組数</th><th scope="col">総コマ</th><th scope="col"><span class="sr-only">削除</span></th></tr></thead>
           <tbody id="offer-rows"></tbody>
         </table>
       </div>

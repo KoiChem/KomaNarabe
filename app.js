@@ -1,4 +1,4 @@
-import {seed,summary,requirements,moveBlocks,resetPlan,visualBlocks,duplicatePlan,
+import {seed,summary,requirements,moveBlocks,resetPlan,canResetPlan,sortOfferRows,visualBlocks,duplicatePlan,
   removeExcess,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
 import {newDocument,fromStored,toBackup,loadBackup,activeWorkspace,selectedSet,changeWorkspace,
   createSet,renameSet,deleteSet,selectSet,suggestedName,restoreLegacy,emptyWorkspace,MAX_BACKUP_BYTES} from './workspace.mjs';
@@ -12,6 +12,9 @@ let documentState=newDocument(),state=activeWorkspace(documentState),stored=null
 const histories=new Map();
 let undoStack=[],redoStack=[],offerDraft=[],offerOriginal='',teacherDraft=[],renameId=null;
 let noticeTimer=0,importSerial=0,importDraft=null,legacyDraft=null,workerCancel=null;
+let offerSort=null,offerComposing=false;
+const printChoices=new Map();
+let printIds=new Set();
 function syncSet(){
   state=activeWorkspace(documentState);
   const id=documentState.selectedSetId;
@@ -116,15 +119,34 @@ function findBlock(planId,id){return findPlan(planId)?.blocks.find(b=>b.id===id)
 function ownerName(id){return id===null?'未割当':state.teachers.find(t=>t.id===id)?.name??'';}
 function shortName(o){return o.grade+'年'+(o.label.trim()||o.name);}
 function fullName(o){return o.grade+'年 '+o.name;}
-function axisExtent(){
+function axisExtent(plans=state.plans){
   // Keep lanes usable when every block is in the tray, without a load limit.
   let max=Math.max(12,Math.ceil(requirements(state).periods/state.teachers.length));
-  for(const p of state.plans){const totals=summary(state,p.id);max=Math.max(max,Math.ceil((totals.assignedPeriods+totals.trayPeriods)/state.teachers.length));for(const v of totals.loads.values())max=Math.max(max,v);}
+  for(const p of plans){const totals=summary(state,p.id);max=Math.max(max,Math.ceil((totals.assignedPeriods+totals.trayPeriods)/state.teachers.length));for(const v of totals.loads.values())max=Math.max(max,v);}
   // Also fit a single wide unassigned block without clipping.
-  for(const p of state.plans)for(const b of p.blocks)if(b.teacherId===null)max=Math.max(max,findOffering(b.offeringId).periods);
+  for(const p of plans)for(const b of p.blocks)if(b.teacherId===null)max=Math.max(max,findOffering(b.offeringId).periods);
   return Math.ceil(max/2)*2;
 }
-let extent=axisExtent();
+let extent=axisExtent(),printExtent=extent;
+function syncPrintChoices(){
+  const setId=documentState.selectedSetId,ids=state.plans.map(p=>p.id);
+  let choice=printChoices.get(setId);
+  if(!choice){choice={known:new Set(ids),checked:new Set(ids)};printChoices.set(setId,choice);}
+  else{
+    const all=[...choice.known].every(id=>choice.checked.has(id));
+    const next=new Set(ids.filter(id=>choice.checked.has(id)||(!choice.known.has(id)&&all)));
+    choice.known=new Set(ids);choice.checked=next;
+  }
+  printIds=choice.checked;
+  printExtent=axisExtent(state.plans.filter(p=>printIds.has(p.id)));
+  const print=$('print');print.textContent='印刷・PDF（'+printIds.size+'案）';
+  print.disabled=!printIds.size;print.title=printIds.size?'印刷先でPDF保存も選べます。':'印刷する案にチェックを付けてください。';
+  $('print-empty').hidden=!!printIds.size;
+}
+function togglePrintPlan(id,checked){
+  if(checked)printIds.add(id);else printIds.delete(id);
+  render({printPlanId:id});
+}
 function resize(){
   if(drag)return;
   const scroll=$('boards-scroll'), plans=$('plans');
@@ -146,15 +168,15 @@ function markWarnings(p,stats){
   }
   return list.children.length?list:null;
 }
-function makeRuler(){
-  const row=element('div','ruler-row');
+function makeRuler(scale=extent,printOnly=false){
+  const row=element('div','ruler-row '+(printOnly?'print-ruler':'screen-ruler'));
   row.append(element('span','ruler-label','週コマ数'));
   const ruler=element('div','ruler');
-  const step=extent<=30?2:extent<=60?4:Math.max(5,Math.ceil(extent/15/5)*5);
-  for(let i=0;i<=extent;i+=step){
-    const t=element('span','tick',String(i));t.style.left=i/extent*100+'%';ruler.append(t);
+  const step=scale<=30?2:scale<=60?4:Math.max(5,Math.ceil(scale/15/5)*5);
+  for(let i=0;i<=scale;i+=step){
+    const t=element('span','tick',String(i));t.style.left=i/scale*100+'%';ruler.append(t);
   }
-  if(extent%step){const t=element('span','tick',String(extent));t.style.left='100%';ruler.append(t);}
+  if(scale%step){const t=element('span','tick',String(scale));t.style.left='100%';ruler.append(t);}
   row.append(ruler);return row;
 }
 function makeBlock(p,b,stats){
@@ -163,7 +185,7 @@ function makeBlock(p,b,stats){
   const isExtra=r.excess>0;
   const e=button('',evt=>selectBlock(p.id,b.id,evt),'block grade-'+o.grade+(isExtra?' excess':'')+(active?' selected':''));
   e.draggable=true;e.dataset.blockId=b.id;e.dataset.planId=p.id;
-  e.style.setProperty('--periods',o.periods);e.style.setProperty('--share',Math.min(100,o.periods/extent*100)+'%');
+  e.style.setProperty('--periods',o.periods);e.style.setProperty('--share',Math.min(100,o.periods/printExtent*100)+'%');
   const desc=fullName(o)+' '+o.periods+'コマ'+(isExtra?'（余分な組がある科目）':'');
   e.title=desc+'｜'+ownerName(b.teacherId);
   e.setAttribute('aria-label',p.name+' '+ownerName(b.teacherId)+' '+desc);
@@ -294,10 +316,14 @@ function focusPlanTool(id,index){
   $('plans').querySelector('[data-plan-card="'+id+'"] .plan-tools')?.children[index]?.focus();
 }
 function createPlan(p){
-  const stats=summary(state,p.id),card=element('section','plan-card');card.dataset.planCard=p.id;
+  const stats=summary(state,p.id),card=element('section','plan-card');card.dataset.planCard=p.id;card.classList.toggle('print-included',printIds.has(p.id));
   card.setAttribute('aria-label',p.name);
   const header=element('div','plan-header'),title=element('div','plan-title'),tools=element('div','plan-tools');
-  title.append(element('h2','',p.name),element('span','assigned-total','担当 '+stats.assignedPeriods+'コマ'+(stats.trayPeriods?'　未割当 '+stats.trayPeriods+'コマ':'')));
+  const choice=element('label','print-choice');
+  const check=element('input');check.type='checkbox';check.dataset.printPlan=p.id;check.checked=printIds.has(p.id);
+  check.setAttribute('aria-label',p.name+'を印刷対象にする');check.addEventListener('change',()=>togglePrintPlan(p.id,check.checked));
+  choice.append(check,element('span','','印刷対象'));
+  title.append(choice,element('h2','',p.name),element('span','assigned-total','担当 '+stats.assignedPeriods+'コマ'+(stats.trayPeriods?'　未割当 '+stats.trayPeriods+'コマ':'')),element('span','print-plan-set',selectedSet(documentState).name));
   const dup=button('複製',()=>{
     const i=state.plans.findIndex(x=>x.id===p.id);
     if(perform(()=>duplicatePlan(state,p.id),'案を複製しました'))focusPlanTool(state.plans[i+1].id,1);
@@ -309,11 +335,11 @@ function createPlan(p){
       focusPlanTool(state.plans[Math.min(i,state.plans.length-1)].id,0);
   },'danger');del.disabled=state.plans.length===1;
   const reset=button('全て未割当に',()=>{
-    if(perform(()=>resetPlan(state,p.id),'「'+p.name+'」をすべて未割当に戻しました'))focusPlanTool(p.id,0);
-  },'reset-plan');reset.disabled=p.blocks.every(b=>b.teacherId===null);
+    if(perform(()=>resetPlan(state,p.id),'「'+p.name+'」を未割当に戻し、学年・科目名順に整列しました'))focusPlanTool(p.id,0);
+  },'reset-plan');reset.disabled=!canResetPlan(state,p.id);reset.title='全て未割当に戻し、学年・科目名順に整列';
   tools.append(dup,rename,reset,del);header.append(title,tools);card.append(header);
   const warnings=markWarnings(p,stats);if(warnings)card.append(warnings);
-  card.append(makeRuler());
+  card.append(makeRuler(),makeRuler(printExtent,true));
   for(const t of state.teachers){
     const lane=element('div','lane'),label=element('div','teacher-label');
     const name=element('span','teacher-name',t.name);name.title=t.name;
@@ -338,12 +364,13 @@ function render(focus=null){
   $('undo').disabled=!undoStack.length;$('redo').disabled=!redoStack.length;
   $('undo').title=undoStack.length?undoStack.at(-1).label:'';
   $('redo').title=redoStack.length?redoStack.at(-1).label:'';
-  extent=axisExtent();
+  extent=axisExtent();syncPrintChoices();
   const left=$('boards-scroll').scrollLeft;
   $('plans').replaceChildren(...state.plans.map(createPlan));
   resize();$('boards-scroll').scrollLeft=left;
   saveStatus();
-  if(focus?.selectionPlan){
+  if(focus?.printPlanId){$('plans').querySelector('[data-print-plan="'+focus.printPlanId+'"]')?.focus({preventScroll:true});}
+  else if(focus?.selectionPlan){
     $('plans').querySelector('[data-selection-plan="'+focus.selectionPlan+'"] button:not(:disabled)')?.focus();
   }else if(focus?.blockId&&focus.planId){
     $('plans').querySelector('[data-plan-id="'+focus.planId+'"][data-block-id="'+focus.blockId+'"]')?.focus({preventScroll:true});
@@ -380,35 +407,63 @@ function offerSum(){
   $('edit-total').textContent=invalid?'—':String(n);
   $('edit-unknown').textContent=unk?'（'+unk+'科目未定）':'';
 }
+function updateOfferSort(){
+  for(const key of ['name','grade']){
+    const active=offerSort?.key===key,dir=active?offerSort.direction:null;
+    const heading=$('sort-'+key),title=key==='name'?'科目名':'学年';
+    $('sort-'+key+'-col').setAttribute('aria-sort',dir==='asc'?'ascending':dir==='desc'?'descending':'none');
+    heading.querySelector('span').textContent=dir==='asc'?'▲':dir==='desc'?'▼':'↕';
+    heading.setAttribute('aria-label',title+'で'+(dir==='asc'?'降順':'昇順')+'に並べ替え');
+    heading.classList.toggle('sort-active',active);
+  }
+}
+function clearOfferSort(){offerSort=null;updateOfferSort();}
+function sortDraft(key){
+  if(offerComposing||[...$('offer-rows').querySelectorAll('input[type=number]')].some(e=>e.validity.badInput)){
+    $('offer-error').textContent='入力途中の文字や数値を確定してから並べ替えてください。';return;
+  }
+  // Read actual input values, including the final value after IME composition.
+  const fields=['name','label','grade','periods','groups'];
+  [...$('offer-rows').children].forEach((tr,i)=>{
+    tr.querySelectorAll('input,select').forEach((input,j)=>{offerDraft[i][fields[j]]=input.value;});
+  });
+  const direction=offerSort?.key===key&&offerSort.direction==='asc'?'desc':'asc';
+  offerDraft=sortOfferRows(offerDraft,key,direction);
+  offerSort={key,direction};$('offer-error').textContent='';offerRows();updateOfferSort();
+}
+$('sort-name').onclick=()=>sortDraft('name');
+$('sort-grade').onclick=()=>sortDraft('grade');
+$('offer-rows').addEventListener('compositionstart',()=>{offerComposing=true;});
+$('offer-rows').addEventListener('compositionend',()=>{offerComposing=false;});
 function offerRows(focusIndex=-1){
   const body=$('offer-rows');body.replaceChildren();
   offerDraft.forEach((d,i)=>{
     const tr=element('tr');
     const input=(key,cls,attrs)=>{
-      const td=element('td',cls),e=editorInput(d[key],attrs,value=>{d[key]=value;offerSum();});
+      const td=element('td',cls),e=editorInput(d[key],attrs,value=>{d[key]=value;if(key==='name'&&offerSort)clearOfferSort();offerSum();});
       td.append(e);tr.append(td);return e;
     };
     input('name','name-col',{type:'text',maxlength:'80',required:'',placeholder:'科目名','aria-label':(i+1)+'行目 科目名'});
     input('label','label-col',{type:'text',maxlength:'30',placeholder:'略称','aria-label':(i+1)+'行目 略称'});
     const td=element('td','number-col'),sel=element('select');sel.setAttribute('aria-label',(i+1)+'行目 学年');
     for(let g=1;g<=3;g++){const opt=element('option','',g+'年');opt.value=String(g);sel.append(opt);}
-    sel.value=d.grade;sel.addEventListener('change',()=>{d.grade=sel.value;offerSum();});td.append(sel);tr.append(td);
+    sel.value=d.grade;sel.addEventListener('change',()=>{d.grade=sel.value;if(offerSort)clearOfferSort();offerSum();});td.append(sel);tr.append(td);
     input('periods','number-col',{type:'number',inputmode:'numeric',min:'1',max:'100',step:'1',required:'','aria-label':(i+1)+'行目 コマ/組'});
     input('groups','number-col',{type:'number',inputmode:'numeric',min:'0',max:'200',step:'1',placeholder:'未定','aria-label':(i+1)+'行目 組数'});
     tr.append(element('td','row-total'));
     const del=element('td');
-    const remove=button('削除',()=>{offerDraft.splice(i,1);offerRows(Math.min(i,offerDraft.length-1));},'row-remove danger');
+    const remove=button('削除',()=>{offerDraft.splice(i,1);clearOfferSort();offerRows(Math.min(i,offerDraft.length-1));},'row-remove danger');
     remove.setAttribute('aria-label',(d.name||i+1+'行目')+'を削除');del.append(remove);tr.append(del);body.append(tr);
   });
   offerSum();if(focusIndex>=0)body.children[focusIndex]?.querySelector('input')?.focus();
 }
 $('edit-offerings').onclick=()=>{
-  offerDraft=state.offerings.map(rawOffer);offerOriginal=JSON.stringify(offerDraft);
+  offerDraft=state.offerings.map(rawOffer);offerOriginal=JSON.stringify(offerDraft);offerComposing=false;clearOfferSort();
   $('offer-error').textContent='';$('sheet-busy').textContent='';offerRows();$('offer-dialog').showModal();
 };
-$('add-offering').onclick=()=>{offerDraft.push({id:null,name:'',label:'',grade:'1',periods:'',groups:''});offerRows(offerDraft.length-1);};
+$('add-offering').onclick=()=>{offerDraft.push({id:null,name:'',label:'',grade:'1',periods:'',groups:''});clearOfferSort();offerRows(offerDraft.length-1);};
 $('blank-offerings').onclick=()=>{
-  cancelSheetWork();offerDraft=[];offerRows();$('offer-error').textContent='表を空にしました。反映するまで現在の配置は変わりません。';
+  cancelSheetWork();offerDraft=[];clearOfferSort();offerRows();$('offer-error').textContent='表を空にしました。反映するまで現在の配置は変わりません。';
 };
 $('offer-form').addEventListener('submit',evt=>{
   evt.preventDefault();$('offer-error').textContent='';
@@ -501,7 +556,7 @@ $('sheet-replace').onclick=()=>{
   try{
     const rows=checkImportedTarget();
     if(JSON.stringify(offerDraft)!==offerOriginal&&!confirm('編集中の科目表を読み込んだ内容で置き換えますか？　まだ配置には反映しません。'))return;
-    offerDraft=matchRows(state.offerings,rows).map(rawOffer);
+    offerDraft=matchRows(state.offerings,rows).map(rawOffer);clearOfferSort();
     $('sheet-dialog').close();offerRows();$('offer-error').textContent='読み込んだ表を確認し、「変更を反映」で配置に反映します。';
   }catch(e){$('sheet-warning').textContent=e.message;}
 };
@@ -562,7 +617,7 @@ $('delete-set').onclick=()=>{
   try{
     const current=selectedSet(documentState);
     if(!confirm('「'+current.name+'」（'+current.workspace.plans.length+'案）を教科セットごと削除しますか？　この操作は元に戻せません。必要なら先に全体をファイルに保存してください。'))return;
-    const next=deleteSet(documentState,current.id);histories.delete(current.id);
+    const next=deleteSet(documentState,current.id);histories.delete(current.id);printChoices.delete(current.id);
     $('set-dialog').close();changeDocument(next,'教科セットを削除しました');
   }catch(e){$('set-error').textContent=e.message;}
 };
@@ -592,7 +647,7 @@ $('file-input').addEventListener('change',async()=>{
     const conflict=available&&expected!==stored;
     const prompt='現在の'+documentState.sets.length+'セットを、ファイル内の'+next.document.sets.length+'セットで全て置き換えますか？　必要なら先に現在の全体データを保存してください。'+(conflict?' 別のタブで更新された保存データも置き換えます。':'');
     if(!confirm(prompt))return;
-    documentState=next.document;histories.clear();syncSet();clearDrag();
+    documentState=next.document;histories.clear();printChoices.clear();syncSet();clearDrag();
     if(available)persist(true,expected);else{savePaused=true;saveProblem='自動保存を利用できません。全体をファイルに保存してください。';}
     render();msg('全体データを読み込みました');
   }catch(e){msg('読み込めませんでした。'+(e.message||''),true);}
@@ -605,7 +660,7 @@ $('legacy-new').onclick=()=>{
 $('legacy-replace').onclick=()=>{
   try{if(!legacyDraft||legacyDraft.target!==documentState.selectedSetId)throw new Error('読み込み先を選び直してください。');
     if(!confirm('「'+selectedSet(documentState).name+'」の先生・科目・案をすべて旧版データで置き換えますか？　必要なら先に全体を保存してください。'))return;
-    const next=restoreLegacy(documentState,legacyDraft.workspace,'replace');histories.delete(documentState.selectedSetId);$('legacy-dialog').close();changeDocument(next,'旧版データでセットを置き換えました');}
+    const next=restoreLegacy(documentState,legacyDraft.workspace,'replace');histories.delete(documentState.selectedSetId);printChoices.delete(documentState.selectedSetId);$('legacy-dialog').close();changeDocument(next,'旧版データでセットを置き換えました');}
   catch(e){$('legacy-error').textContent=e.message;}
 };
 $('legacy-dialog').addEventListener('close',()=>{legacyDraft=null;});
@@ -613,9 +668,9 @@ $('reset').onclick=()=>{
   if(!confirm('このアプリの全'+documentState.sets.length+'教科セットの保存データを消し、お試しデータに戻しますか？　この操作は元に戻せません。'))return;
   try{localStorage.removeItem(KEY);stored=null;savePaused=false;saveProblem='';}
   catch{msg('保存データを消せませんでした。ブラウザの設定を確認してください。',true);return;}
-  documentState=newDocument();histories.clear();syncSet();document.querySelector('.more-menu').open=false;render();msg('お試しデータに戻しました');
+  documentState=newDocument();histories.clear();printChoices.clear();syncSet();document.querySelector('.more-menu').open=false;render();msg('お試しデータに戻しました');
 };
-$('print').onclick=()=>window.print();
+$('print').onclick=()=>{if(printIds.size)window.print();};
 // Migrate only after full validation; a failed setItem leaves the v1 bytes intact.
 if(migrated)persist();
 render();

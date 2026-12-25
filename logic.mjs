@@ -216,12 +216,36 @@ export function visualBlocks(s,planId){
   const p=plan(s,planId);
   return [...s.teachers.map(t=>t.id),null].flatMap(id=>p.blocks.filter(b=>b.teacherId===id));
 }
+const subjectCollator=new Intl.Collator('ja-JP',{numeric:true,sensitivity:'base'});
+function offerCompare(a,b,key='grade',direction='asc'){
+  // Unfinished draft rows stay at the end; their values are never rewritten.
+  const an=String(a.name??'').trim(),bn=String(b.name??'').trim();
+  if(!an||!bn)return !an&&!bn?0:!an?1:-1;
+  const grade=Number(a.grade)-Number(b.grade);
+  const name=subjectCollator.compare(an,bn),dir=direction==='desc'?-1:1;
+  return key==='name'?(dir*name||grade):(dir*grade||name);
+}
+function stableOrder(rows,compare){
+  return rows.map((item,index)=>({item,index})).sort((a,b)=>compare(a.item,b.item)||a.index-b.index).map(x=>x.item);
+}
+export function sortOfferRows(rows,key='grade',direction='asc'){
+  return stableOrder(rows,(a,b)=>offerCompare(a,b,key,direction));
+}
+function resetOrder(s,planId){
+  const p=plan(s,planId),subjects=new Map(s.offerings.map(o=>[o.id,o]));
+  const existing=p.blocks.filter(b=>b.teacherId===null);
+  const assigned=visualBlocks(s,planId).filter(b=>b.teacherId!==null);
+  // Retain previous tray order and visual order for equal names and grades.
+  return stableOrder([...existing,...assigned],(a,b)=>offerCompare(subjects.get(a.offeringId),subjects.get(b.offeringId)));
+}
+export function canResetPlan(s,planId){
+  const p=plan(s,planId);
+  return p.blocks.some(b=>b.teacherId!==null)||resetOrder(s,planId).some((b,i)=>b.id!==p.blocks[i].id);
+}
 export function resetPlan(s,planId){
   return change(s,c=>{
     const p=plan(c,planId);
-    const existing=p.blocks.filter(b=>b.teacherId===null);
-    const assigned=visualBlocks(c,planId).filter(b=>b.teacherId!==null);
-    p.blocks=[...existing,...assigned];for(const b of p.blocks)b.teacherId=null;
+    p.blocks=resetOrder(c,planId);for(const b of p.blocks)b.teacherId=null;
   });
 }
 export function moveBlocks(s,planId,ids,teacherId,beforeId=null){
