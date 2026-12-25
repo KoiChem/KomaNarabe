@@ -139,6 +139,7 @@ function syncPrintChoices(){
   }
   printIds=choice.checked;
   printExtent=axisExtent(state.plans.filter(p=>printIds.has(p.id)));
+  $('plans').classList.toggle('print-dense',printExtent>36);
   const print=$('print');print.textContent='印刷・PDF（'+printIds.size+'案）';
   print.disabled=!printIds.size;print.title=printIds.size?'印刷先でPDF保存も選べます。':'印刷する案にチェックを付けてください。';
   $('print-empty').hidden=!!printIds.size;
@@ -670,7 +671,14 @@ $('reset').onclick=()=>{
   catch{msg('保存データを消せませんでした。ブラウザの設定を確認してください。',true);return;}
   documentState=newDocument();histories.clear();printChoices.clear();syncSet();document.querySelector('.more-menu').open=false;render();msg('お試しデータに戻しました');
 };
-$('print').onclick=()=>{if(printIds.size)window.print();};
+function applyPrintOrientation(){
+  const orientation=$('print-orientation').value==='portrait'?'portrait':'landscape';
+  document.documentElement.dataset.printOrientation=orientation;
+  $('print-page-size').textContent='@page { size: A4 '+orientation+'; margin: 12mm; }';
+}
+$('print-orientation').addEventListener('change',applyPrintOrientation);
+applyPrintOrientation();
+$('print').onclick=()=>{if(printIds.size){applyPrintOrientation();window.print();}};
 // Migrate only after full validation; a failed setItem leaves the v1 bytes intact.
 if(migrated)persist();
 render();

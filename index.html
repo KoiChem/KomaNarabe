@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>コマならべ｜KomaNarabe</title>
   <link rel="stylesheet" href="./style.css">
+  <style id="print-page-size">@page { size: A4 landscape; margin: 12mm; }</style>
   <link rel="icon" href="data:,">
 </head>
 <body>
@@ -19,6 +20,10 @@
         <span id="save-status" class="save-status" role="status"></span>
         <button id="save-file" type="button">全体を保存</button>
         <button id="open-file" type="button">全体を読み込む</button>
+        <select id="print-orientation" aria-label="印刷・PDFの用紙の向き" title="印刷・PDFの用紙の向き">
+          <option value="landscape" selected>A4 横</option>
+          <option value="portrait">A4 縦</option>
+        </select>
         <button id="print" type="button">印刷・PDF（1案）</button>
         <details class="more-menu">
           <summary>その他</summary>
