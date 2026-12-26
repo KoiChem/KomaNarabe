@@ -159,13 +159,12 @@ function resize(){
   plans.style.width=Math.max(available,width+176)+'px';
 }
 new ResizeObserver(resize).observe($('boards-scroll'));
-function markWarnings(p,stats){
+function markWarnings(stats){
   const list=element('div','warnings');
   for(const r of stats.rows){
     const o=findOffering(r.id),prefix=shortName(o);
     if(r.required===null){list.append(element('span','warn-chip',prefix+'：組数未定'+(r.inventory?'（ブロック'+r.inventory+'組）':'')));continue;}
     if(r.excess>0)list.append(element('span','warn-chip surplus',prefix+'：必要'+r.required+'組・余分'+r.excess+'組（'+r.excess*r.periods+'コマ）'));
-    if(r.missing>0)list.append(element('span','warn-chip',prefix+'：あと'+r.missing+'組（'+r.missing*r.periods+'コマ）'));
   }
   return list.children.length?list:null;
 }
@@ -339,7 +338,7 @@ function createPlan(p){
     if(perform(()=>resetPlan(state,p.id),'「'+p.name+'」を未割当に戻し、学年・科目名順に整列しました'))focusPlanTool(p.id,0);
   },'reset-plan');reset.disabled=!canResetPlan(state,p.id);reset.title='全て未割当に戻し、学年・科目名順に整列';
   tools.append(dup,rename,reset,del);header.append(title,tools);card.append(header);
-  const warnings=markWarnings(p,stats);if(warnings)card.append(warnings);
+  const warnings=markWarnings(stats);if(warnings)card.append(warnings);
   card.append(makeRuler(),makeRuler(printExtent,true));
   for(const t of state.teachers){
     const lane=element('div','lane'),label=element('div','teacher-label');
