@@ -1,5 +1,5 @@
 // Local CSV/Excel table ingestion. Never evaluate formulae or HTML.
-import {addOffering,editOffering,deleteOffering,toJSON,fromJSON} from './logic.mjs';
+import {addOffering,editOffering,deleteOffering,toJSON,fromJSON,parallelReserved} from './logic.mjs';
 const fail=m=>{throw new Error(m);};
 export const MAX_TABLE_BYTES=4_000_000;
 const MAX_ROWS=200, MAX_COLS=205;
@@ -124,6 +124,10 @@ export function matchRows(existing,rows){
 }
 export function previewReplacement(s,rows){
  const ids=new Set(rows.filter(r=>r.id!==null).map(r=>r.id));
+ for(const o of s.offerings){
+   const reserved=parallelReserved(s,o.id),after=rows.find(r=>r.id===o.id);
+   if(reserved&&(!after||after.groups===null||after.groups<reserved))fail(o.grade+'年 '+o.name+'は同時授業に'+reserved+'組指定されています。先に同時授業の設定を解除してください。');
+ }
  const removed=s.offerings.filter(o=>!ids.has(o.id));
  const removalIds=new Set(removed.map(o=>o.id));
  const blocks=s.plans.reduce((n,p)=>n+p.blocks.filter(b=>removalIds.has(b.offeringId)).length,0);

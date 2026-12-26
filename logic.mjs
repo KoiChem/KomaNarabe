@@ -19,12 +19,26 @@ function offeringOK(o){
     (o.groups===null || number(o.groups,0,MAX_ITEMS));
 }
 function validate(s){
-  ok(s && s.schemaVersion===1,'この形式のデータは読み込めません。');
+  ok(s && [1,2].includes(s.schemaVersion),'この形式のデータは読み込めません。');
+  ok(s.schemaVersion===2||s.parallelGroups===undefined,'同時授業の保存形式が正しくありません。');
   ok(Array.isArray(s.teachers) && s.teachers.length>=1 && s.teachers.length<=MAX_ITEMS,'先生の一覧が正しくありません。');
   ok(s.teachers.every(t=>t && idOK(t.id) && text(t.name)) && unique(s.teachers.map(t=>t.id)),'先生の情報が正しくありません。');
   ok(Array.isArray(s.offerings) && s.offerings.length<=MAX_ITEMS && s.offerings.every(offeringOK) && unique(s.offerings.map(o=>o.id)),'科目の情報が正しくありません。');
   ok(Array.isArray(s.plans) && s.plans.length>=1 && s.plans.length<=MAX_ITEMS && unique(s.plans.map(p=>p?.id)),'案の一覧が正しくありません。');
   const teachers=new Set(s.teachers.map(t=>t.id)), offerings=new Map(s.offerings.map(o=>[o.id,o]));
+  const groups=s.schemaVersion===2?s.parallelGroups:[], reserved=new Map(), membership=new Map();
+  ok(Array.isArray(groups)&&groups.length<=MAX_ITEMS&&unique(groups.map(g=>g?.id)),'同時授業の設定が正しくありません。');
+  for(const g of groups){
+    ok(g&&/^g[1-9][0-9]{0,3}$/.test(g.id)&&Array.isArray(g.members)&&g.members.length>0&&unique(g.members.map(m=>m?.offeringId)),'同時授業の設定が正しくありません。');
+    let total=0;
+    for(const m of g.members){
+      ok(m&&offerings.has(m.offeringId)&&number(m.count,1,MAX_ITEMS),'同時授業の科目・組数が正しくありません。');
+      const key=g.id+':'+m.offeringId;membership.set(key,m.count);
+      reserved.set(m.offeringId,(reserved.get(m.offeringId)||0)+m.count);total+=m.count;
+    }
+    ok(total>=2&&total<=MAX_ITEMS,'同時授業は2組以上で設定してください。');
+  }
+  for(const [id,count] of reserved)ok(offerings.get(id).groups!==null&&offerings.get(id).groups>=count,'同時授業に含まれる組数を確認してください。');
   let blockCount=0;
   for(const p of s.plans){
     ok(p && idOK(p.id) && text(p.name) && Array.isArray(p.blocks) && p.blocks.length<=MAX_BLOCKS,'案の情報が正しくありません。');
@@ -32,8 +46,16 @@ function validate(s){
     ok(blockCount<=MAX_BLOCKS*3,'データの件数が多すぎます。');
     ok(p.blocks.every(b=>b && idOK(b.id) && offerings.has(b.offeringId) &&
       (b.teacherId===null || teachers.has(b.teacherId))) && unique(p.blocks.map(b=>b.id)),'ブロックの情報が正しくありません。');
-    const inventory=new Map();
-    for(const b of p.blocks) inventory.set(b.offeringId,(inventory.get(b.offeringId)||0)+1);
+    const inventory=new Map(), actual=new Map();
+    for(const b of p.blocks){
+      inventory.set(b.offeringId,(inventory.get(b.offeringId)||0)+1);
+      if(b.parallelId!==undefined){
+        const key=b.parallelId+':'+b.offeringId;
+        ok(s.schemaVersion===2&&typeof b.parallelId==='string'&&membership.has(key),'同時授業のブロックが正しくありません。');
+        actual.set(key,(actual.get(key)||0)+1);
+      }
+    }
+    ok([...membership].every(([key,count])=>actual.get(key)===count),'同時授業の組数が案によって異なります。');
     for(const o of s.offerings) if(o.groups!==null)
       ok((inventory.get(o.id)||0)>=o.groups,'必要なブロックが欠けています。保存したファイルを確認してください。');
   }
@@ -121,6 +143,8 @@ export function editOffering(s,id,patch){
     const o=offering(c,id);
     Object.assign(o,fields({...o,...patch}));
     ok(offeringOK(o),'科目名・学年・コマ数・組数を確認してください。');
+    const required=parallelReserved(c,o.id);
+    ok(!required||o.groups!==null&&o.groups>=required,'同時授業に指定した組数を下回る変更はできません。先に同時授業の設定を解除してください。');
     fill(c,o);
   });
 }
@@ -134,6 +158,7 @@ export function addOffering(s,data){
 export function deleteOffering(s,id){
   return change(s,c=>{
     offering(c,id);
+    ok(!parallelReserved(c,id),'同時授業に指定した科目は削除できません。先に同時授業の設定を解除してください。');
     c.offerings=c.offerings.filter(o=>o.id!==id);
     for(const p of c.plans)p.blocks=p.blocks.filter(b=>b.offeringId!==id);
   });
@@ -162,6 +187,7 @@ export function removeExcess(s,planId,blockId){
   return change(s,c=>{
     const p=plan(c,planId),b=p.blocks.find(x=>x.id===blockId);
     ok(b,'ブロックが見つかりません。');
+    ok(!b.parallelId,'同時授業に指定した組は削除できません。指定されていない余分な組を削除してください。');
     const o=offering(c,b.offeringId);
     ok(o.groups!==null && p.blocks.filter(x=>x.offeringId===o.id).length>o.groups,'必要なブロックは削除できません。');
     p.blocks=p.blocks.filter(x=>x.id!==blockId);
@@ -173,7 +199,7 @@ export function duplicatePlan(s,planId){
     const copy={id,name:'案'+id.slice(1),blocks:[]};
     // Preserve placement, order and dirty inventory. Assign independent IDs.
     c.plans.splice(c.plans.indexOf(src)+1,0,copy);
-    for(const b of src.blocks)copy.blocks.push(newBlock(c,b.offeringId,b.teacherId));
+    for(const b of src.blocks){const block=newBlock(c,b.offeringId,b.teacherId);if(b.parallelId)block.parallelId=b.parallelId;copy.blocks.push(block);}
   });
 }
 export function renamePlan(s,id,name){
@@ -204,13 +230,99 @@ export function fromJSON(raw){
   validate(s);
   // Copy only the app's data fields; imported text is rendered as text, never HTML.
   return {
-    schemaVersion:1,
+    schemaVersion:s.schemaVersion,
+    ...(s.schemaVersion===2?{parallelGroups:s.parallelGroups.map(g=>({id:g.id,members:g.members.map(({offeringId,count})=>({offeringId,count}))}))}:{}),
     teachers:s.teachers.map(({id,name})=>({id,name})),
     offerings:s.offerings.map(({id,name,label,grade,periods,groups})=>({id,name,label,grade,periods,groups})),
-    plans:s.plans.map(({id,name,blocks})=>({id,name,blocks:blocks.map(({id,offeringId,teacherId})=>({id,offeringId,teacherId}))}))
+    plans:s.plans.map(({id,name,blocks})=>({id,name,blocks:blocks.map(({id,offeringId,teacherId,parallelId})=>({id,offeringId,teacherId,...(parallelId?{parallelId}:{})}))}))
   };
 }
 
+// A group is shared within the subject set. Blocks are anonymous except for the
+// group badge: the tag travels with the block but physical teachers remain untouched.
+export const parallelGroups=s=>s.parallelGroups||[];
+export const parallelName=id=>'同時'+id.slice(1);
+export const parallelReserved=(s,offeringId)=>parallelGroups(s).reduce((n,g)=>n+(g.members.find(m=>m.offeringId===offeringId)?.count||0),0);
+export function parallelWarnings(s,planId){
+  const p=plan(s,planId),warnings=[];
+  for(const group of parallelGroups(s)){
+    const counts=new Map(),members=p.blocks.filter(b=>b.parallelId===group.id);
+    for(const b of members)if(b.teacherId!==null){const list=counts.get(b.teacherId)||[];list.push(b.id);counts.set(b.teacherId,list);}
+    const duplicates=[...counts].filter(([,ids])=>ids.length>1);
+    if(members.length>s.teachers.length)warnings.push({id:group.id,blockIds:members.map(b=>b.id),message:parallelName(group.id)+'：'+members.length+'組に先生'+s.teachers.length+'人では成立しません。'});
+    else if(duplicates.length)warnings.push({id:group.id,blockIds:duplicates.flatMap(([,ids])=>ids),message:parallelName(group.id)+'：'+duplicates.map(([id,ids])=>s.teachers.find(t=>t.id===id).name+'先生に'+ids.length+'組').join('、')+'（別々の先生へ）'});
+  }
+  return warnings;
+}
+export function assignmentBuckets(s){
+  const buckets=[];
+  for(const o of s.offerings)if(o.groups>0){
+    const ordinary=o.groups-parallelReserved(s,o.id);
+    if(ordinary)buckets.push({offeringId:o.id,parallelId:null,groups:ordinary,periods:o.periods});
+    for(const g of parallelGroups(s)){
+      const count=g.members.find(m=>m.offeringId===o.id)?.count||0;
+      if(count)buckets.push({offeringId:o.id,parallelId:g.id,groups:count,periods:o.periods});
+    }
+  }
+  return buckets;
+}
+// Match the anonymous selected offerings in another existing plan. Prefer a
+// distinct assigned teacher or a unique tray block; if impossible retain the
+// maximum matching and flag the remaining conflict, without changing owners.
+function tagAnotherPlan(p,members,id){
+  const choices=new Map(), slots=[];
+  for(const m of members){
+    const available=p.blocks.filter(b=>b.offeringId===m.offeringId&&!b.parallelId);
+    choices.set(m.offeringId,available);
+    for(let i=0;i<m.count;i++)slots.push(m.offeringId);
+  }
+  const ownerKey=b=>b.teacherId===null?'tray:'+b.id:'teacher:'+b.teacherId;
+  const matched=new Map(),pick=Array(slots.length).fill(null);
+  function visit(slot,seen){
+    for(const b of choices.get(slots[slot])){
+      const key=ownerKey(b);if(seen.has(key))continue;seen.add(key);
+      const old=matched.get(key);
+      if(old===undefined||visit(old,seen)){matched.set(key,slot);pick[slot]=b;return true;}
+    }
+    return false;
+  }
+  for(let i=0;i<slots.length;i++)visit(i,new Set());
+  const used=new Set(pick.filter(Boolean).map(b=>b.id));
+  for(let i=0;i<slots.length;i++)if(!pick[i]){
+    const b=choices.get(slots[i]).find(b=>!used.has(b.id));ok(b,'同時授業に必要な組が不足しています。');used.add(b.id);pick[i]=b;
+  }
+  for(const b of pick)b.parallelId=id;
+}
+export function createParallel(s,planId,ids){
+  return change(s,c=>{
+    const p=plan(c,planId);
+    ok(Array.isArray(ids)&&ids.length>=2&&unique(ids),'同時授業にするコマを2組以上選んでください。');
+    ok(ids.length<=c.teachers.length,'同時授業は'+ids.length+'組ですが、先生は'+c.teachers.length+'人です。別々に担当できません。');
+    const byId=new Map(p.blocks.map(b=>[b.id,b]));
+    const selected=ids.map(id=>byId.get(id));
+    ok(selected.every(Boolean),'同時授業のコマが見つかりません。');
+    ok(selected.every(b=>!b.parallelId),'すでに同時授業に指定した組は重ねて設定できません。先に設定を解除してください。');
+    const counts=new Map();
+    for(const b of selected)counts.set(b.offeringId,(counts.get(b.offeringId)||0)+1);
+    const members=[...counts].map(([offeringId,count])=>({offeringId,count}));
+    for(const m of members){
+      const o=offering(c,m.offeringId);
+      ok(o.groups!==null&&o.groups>=parallelReserved(c,o.id)+m.count,'同時授業に設定する科目の必要な組数を確認してください。');
+    }
+    c.schemaVersion=2;c.parallelGroups=parallelGroups(c);
+    const id=nextId('g',c.parallelGroups);
+    c.parallelGroups.push({id,members});
+    for(const b of selected)b.parallelId=id;
+    for(const other of c.plans)if(other!==p)tagAnotherPlan(other,members,id);
+  });
+}
+export function removeParallel(s,id){
+  return change(s,c=>{
+    ok(parallelGroups(c).some(g=>g.id===id),'同時授業の設定が見つかりません。');
+    c.parallelGroups=c.parallelGroups.filter(g=>g.id!==id);
+    for(const p of c.plans)for(const b of p.blocks)if(b.parallelId===id)delete b.parallelId;
+  });
+}
 // Visible lane order: teachers left-to-right within each lane, tray last.
 export function visualBlocks(s,planId){
   const p=plan(s,planId);
@@ -275,7 +387,7 @@ export function moveBlocks(s,planId,ids,teacherId,beforeId=null){
 }
 
 // Proposals are immutable previews. Only this explicit operation creates new plans.
-export function addSuggestedPlans(s,sourceId,matrices,offeringIds){
+export function addSuggestedPlans(s,sourceId,matrices,offeringIds,bucketMatrices=null){
   return change(s,c=>{
     const src=plan(c,sourceId),teachers=c.teachers,active=c.offerings.filter(o=>o.groups>0);
     ok(Array.isArray(matrices)&&matrices.length>0&&matrices.length<=5,'追加する候補を選んでください。');
@@ -289,15 +401,26 @@ export function addSuggestedPlans(s,sourceId,matrices,offeringIds){
     ok(allBlocks(c).length+matrices.length*demanded<=MAX_BLOCKS*3,'データの件数の上限に達しています。案を整理してください。');
     const used=new Set(allBlocks(c).map(b=>b.id));let blockSerial=1;
     function uniqueBlockId(){while(used.has('b'+blockSerial))blockSerial++;const id='b'+blockSerial++;used.add(id);return id;}
-    for(const matrix of matrices){
+    const rules=parallelGroups(c),buckets=assignmentBuckets(c);
+    ok(!rules.length||Array.isArray(bucketMatrices)&&bucketMatrices.length===matrices.length,'同時授業を満たす候補を選んでください。');
+    for(const [candidateIndex,matrix] of matrices.entries()){
       ok(Array.isArray(matrix)&&matrix.length===teachers.length&&matrix.every(row=>Array.isArray(row)&&row.length===active.length&&row.every((g,i)=>number(g,0,active[i].groups))),'候補の内容が正しくありません。');
       ok(active.every((o,i)=>matrix.reduce((n,row)=>n+row[i],0)===o.groups),'候補の組数が正しくありません。');
+      const assigned=bucketMatrices?.[candidateIndex];
+      if(rules.length){
+        ok(Array.isArray(assigned)&&assigned.length===teachers.length&&assigned.every(row=>Array.isArray(row)&&row.length===buckets.length&&row.every((g,i)=>number(g,0,buckets[i].groups))),'同時授業の候補が正しくありません。');
+        ok(buckets.every((b,i)=>assigned.reduce((n,row)=>n+row[i],0)===b.groups),'同時授業の候補の組数が正しくありません。');
+        ok(assigned.every((row,t)=>rules.every(g=>row.reduce((sum,k,i)=>sum+(buckets[i].parallelId===g.id?k:0),0)<=1)&&active.every((o,i)=>row.reduce((sum,k,j)=>sum+(buckets[j].offeringId===o.id?k:0),0)===matrix[t][i])),'同時授業は別々の先生に割り当てる必要があります。');
+      }
       const id=nextId('p',c.plans),created={id,name:'提案'+id.slice(1),blocks:[]};
       c.plans.push(created);
       // Sort only newly generated lanes by the familiar grade/subject order.
       const sorted=sortOfferRows(active);
       const indices=new Map(active.map((o,i)=>[o.id,i]));
-      for(let t=0;t<teachers.length;t++)for(const o of sorted)for(let i=0;i<matrix[t][indices.get(o.id)];i++)created.blocks.push({id:uniqueBlockId(),offeringId:o.id,teacherId:teachers[t].id});
+      for(let t=0;t<teachers.length;t++)for(const o of sorted){
+        if(!rules.length){for(let i=0;i<matrix[t][indices.get(o.id)];i++)created.blocks.push({id:uniqueBlockId(),offeringId:o.id,teacherId:teachers[t].id});continue;}
+        buckets.forEach((b,i)=>{if(b.offeringId===o.id)for(let k=0;k<assigned[t][i];k++)created.blocks.push({id:uniqueBlockId(),offeringId:o.id,teacherId:teachers[t].id,...(b.parallelId?{parallelId:b.parallelId}:{})});});
+      }
     }
   });
 }

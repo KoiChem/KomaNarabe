@@ -1,5 +1,5 @@
 import {seed,summary,requirements,moveBlocks,resetPlan,canResetPlan,sortOfferRows,visualBlocks,duplicatePlan,
-  removeExcess,addSuggestedPlans,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
+  removeExcess,addSuggestedPlans,createParallel,removeParallel,parallelGroups,parallelName,parallelWarnings,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
 import {newDocument,fromStored,toBackup,loadBackup,activeWorkspace,selectedSet,changeWorkspace,
   createSet,renameSet,deleteSet,selectSet,suggestedName,restoreLegacy,emptyWorkspace,MAX_BACKUP_BYTES} from './workspace.mjs';
 import {decodeCSV,parseCSV,parseTable,matchRows,previewReplacement,replaceOfferings,MAX_TABLE_BYTES} from './spreadsheet.mjs';
@@ -168,6 +168,7 @@ function markWarnings(stats){
     if(r.required===null){list.append(element('span','warn-chip',prefix+'：組数未定'+(r.inventory?'（ブロック'+r.inventory+'組）':'')));continue;}
     if(r.excess>0)list.append(element('span','warn-chip surplus',prefix+'：必要'+r.required+'組・余分'+r.excess+'組（'+r.excess*r.periods+'コマ）'));
   }
+  for(const w of stats.parallelWarnings||[])list.append(element('span','warn-chip parallel-warning',w.message));
   return list.children.length?list:null;
 }
 function makeRuler(scale=extent,printOnly=false){
@@ -184,15 +185,19 @@ function makeRuler(scale=extent,printOnly=false){
 function makeBlock(p,b,stats){
   const o=findOffering(b.offeringId),r=stats.rows.find(r=>r.id===o.id);
   const active=selected?.planId===p.id&&selected.ids.has(b.id);
+  const conflict=stats.parallelConflictIds?.has(b.id);
   const isExtra=r.excess>0;
-  const e=button('',evt=>selectBlock(p.id,b.id,evt),'block grade-'+o.grade+(isExtra?' excess':'')+(active?' selected':''));
+  const e=button('',evt=>selectBlock(p.id,b.id,evt),'block grade-'+o.grade+(isExtra?' excess':'')+(active?' selected':'')+(b.parallelId?' parallel-marked':'')+(conflict?' parallel-conflict':''));
   e.draggable=true;e.dataset.blockId=b.id;e.dataset.planId=p.id;
   e.style.setProperty('--periods',o.periods);e.style.setProperty('--share',Math.min(100,o.periods/printExtent*100)+'%');
-  const desc=fullName(o)+' '+o.periods+'コマ'+(isExtra?'（余分な組がある科目）':'');
+  const desc=fullName(o)+' '+o.periods+'コマ'+(isExtra?'（余分な組がある科目）':'')+(b.parallelId?'（'+parallelName(b.parallelId)+'・別々の先生'+(conflict?'・条件違反':'')+'）':'');
   e.title=desc+'｜'+ownerName(b.teacherId);
   e.setAttribute('aria-label',p.name+' '+ownerName(b.teacherId)+' '+desc);
   e.setAttribute('aria-pressed',active?'true':'false');
   // An actual fixed number of periods determines the size, not the text.
+  if(b.parallelId){
+    const mark=element('span','parallel-badge',parallelName(b.parallelId));mark.setAttribute('aria-hidden','true');e.append(mark);e.dataset.parallelId=b.parallelId;
+  }
   e.append(element('span','block-label',shortName(o)));
   e.addEventListener('dragstart',evt=>{
     if(selected?.planId!==p.id||!selected.ids.has(b.id))selected={planId:p.id,ids:new Set([b.id]),anchor:b.id};
@@ -307,10 +312,19 @@ function makeSelection(p,stats){
   const tray=button('未割当へ',()=>move(p.id,ids,null));tray.disabled=group.every(b=>b.teacherId===null);strip.append(tray);
   if(single){
     const r=stats.rows.find(r=>r.id===single.offeringId),o=findOffering(single.offeringId);
-    if(r.excess>0)strip.append(button('余分な組を削除',()=>{
+    if(r.excess>0&&!single.parallelId)strip.append(button('余分な組を削除',()=>{
       perform(()=>removeExcess(state,p.id,single.id),shortName(o)+'の余分なブロックを削除');focusPlanTool(p.id,0);
     },'danger'));
   }
+  if(ids.length>=2){
+    const action=button('同時授業に設定',()=>{
+      if(perform(()=>createParallel(state,p.id,ids),'選択した'+ids.length+'組を同時授業に設定（全案共通）'))$('parallel-open').focus();
+    },'parallel-action');
+    action.disabled=group.some(b=>b.parallelId);
+    action.title=action.disabled?'すでに指定した組は先に同時授業の設定を解除してください。':'同じ目印の組は別々の先生が担当。教科セット内の全案に適用します。';
+    strip.append(action);
+  }
+  if(single?.parallelId)strip.append(button(parallelName(single.parallelId)+'を解除',()=>releaseParallel(single.parallelId)));
   strip.append(button('選択解除',()=>{selected=null;render({planId:p.id,blockId:ids[0]});}));
   return strip;
 }
@@ -318,7 +332,9 @@ function focusPlanTool(id,index){
   $('plans').querySelector('[data-plan-card="'+id+'"] .plan-tools')?.children[index]?.focus();
 }
 function createPlan(p){
-  const stats=summary(state,p.id),card=element('section','plan-card');card.dataset.planCard=p.id;card.classList.toggle('print-included',printIds.has(p.id));
+  const stats=summary(state,p.id),card=element('section','plan-card');
+  stats.parallelWarnings=parallelWarnings(state,p.id);
+  stats.parallelConflictIds=new Set(stats.parallelWarnings.flatMap(w=>w.blockIds));card.dataset.planCard=p.id;card.classList.toggle('print-included',printIds.has(p.id));
   card.setAttribute('aria-label',p.name);
   const header=element('div','plan-header'),title=element('div','plan-title'),tools=element('div','plan-tools');
   const choice=element('label','print-choice');
@@ -365,6 +381,8 @@ function render(focus=null){
   $('requirements-label').textContent=r.unknown?'判明している授業':'必要な授業';
   $('required-groups').textContent=r.groups+'組'+(r.unknown?'・'+r.unknown+'科目未定':'');
   $('sample-badge').hidden=JSON.stringify(state)!==SAMPLE;
+  $('parallel-open').textContent='同時授業'+(parallelGroups(state).length?'（'+parallelGroups(state).length+'）':'');
+  if($('parallel-dialog').open)renderParallelList();
   const setSelect=$('set-select');
   setSelect.replaceChildren(...documentState.sets.map(s=>{const opt=element('option','',s.name);opt.value=s.id;return opt;}));
   setSelect.value=documentState.selectedSetId;
@@ -384,6 +402,26 @@ function render(focus=null){
     $('plans').querySelector('[data-plan-id="'+focus.planId+'"][data-block-id="'+focus.blockId+'"]')?.focus({preventScroll:true});
   }
 }
+
+// Shared conditions are edited without changing any teacher or lane order.
+function renderParallelList(){
+  const list=$('parallel-list');list.replaceChildren();
+  if(!parallelGroups(state).length){list.append(element('p','parallel-empty','同時授業の設定はありません。'));return;}
+  for(const g of parallelGroups(state)){
+    const row=element('div','parallel-list-row'),label=element('strong','parallel-badge',parallelName(g.id)),details=element('div','parallel-members');
+    const total=g.members.reduce((n,m)=>n+m.count,0);
+    details.append(element('strong','',total+'組'),element('p','',g.members.map(m=>fullName(findOffering(m.offeringId))+' ×'+m.count+'組').join(' ／ ')));
+    if(total>state.teachers.length)details.append(element('p','parallel-impossible','先生が'+state.teachers.length+'人なので、別々の担当ができません。'));
+    const del=button('解除',()=>releaseParallel(g.id),'danger');del.setAttribute('aria-label',parallelName(g.id)+'を解除');
+    row.append(label,details,del);list.append(row);
+  }
+}
+function releaseParallel(id){
+  if(!confirm(parallelName(id)+'の設定を、この教科セットの全案から解除しますか？　担当の配置はそのままです。'))return;
+  try{change(removeParallel(state,id),parallelName(id)+'を解除しました。');if($('parallel-dialog').open)$('parallel-dialog').querySelector('[data-close]').focus();else $('parallel-open').focus();}
+  catch(e){if($('parallel-dialog').open)$('parallel-error').textContent=e.message;else msg(e.message,true);}
+}
+$('parallel-open').onclick=()=>{$('parallel-error').textContent='';renderParallelList();$('parallel-dialog').showModal();};
 
 // Proposal results are transient. A changed workspace or closed modal invalidates the job.
 let proposalJob=null;
@@ -408,8 +446,9 @@ function renderProposals(job,result){
   const list=$('proposal-results');list.replaceChildren();
   const s=job.source,offers=job.problem.offerings.map(o=>s.offerings.find(x=>x.id===o.id));
   const scale=Math.max(1,...result.candidates.flatMap(c=>c.loads));
-  $('proposal-status').textContent=result.complete
-    ?'最良の候補 '+result.candidates.length+'案'+(result.optimalCount>result.candidates.length?'（同じ条件で '+result.optimalCount+'通り）':'')+'。必要な案を選んでください。'
+  $('proposal-status').textContent=!result.candidates.length
+    ?result.complete?'同時授業の条件を満たす組み合わせはありません。':'有効な候補が見つかりませんでした。探索未完了のため、条件が不可能かどうかは未確定です。'
+    :result.complete?'最良の候補 '+result.candidates.length+'案'+(result.optimalCount>result.candidates.length?'（同じ条件で '+result.optimalCount+'通り）':'')+'。必要な案を選んでください。'
     :'探索を終了しました。見つかった候補 '+result.candidates.length+'案です。最良とは限りません。';
   result.candidates.forEach((candidate,i)=>{
     const card=element('section','proposal-card'),head=element('div','proposal-card-head');
@@ -427,12 +466,16 @@ function renderProposals(job,result){
       const track=element('div','proposal-track');
       const ordered=sortOfferRows(offers);
       for(const o of ordered){
-        const groups=row[offers.indexOf(o)];if(!groups)continue;
-        // This is a read-only comparison bar; equal periods use equal widths across the candidates.
-        const bar=element('span','proposal-unit grade-'+o.grade,shortName(o)+(groups>1?' ×'+groups:''));
-        bar.style.flexBasis=(groups*o.periods/scale*100)+'%';
-        bar.title=fullName(o)+' '+groups+'組・'+groups*o.periods+'コマ';
-        bar.setAttribute('aria-label',bar.title);track.append(bar);
+        const pieces=candidate.bucketMatrix?job.problem.buckets.flatMap((b,j)=>b.offeringId===o.id&&candidate.bucketMatrix[t][j]?[{groups:candidate.bucketMatrix[t][j],parallelId:b.parallelId}]:[]):[{groups:row[offers.indexOf(o)],parallelId:null}];
+        for(const {groups,parallelId} of pieces){
+          if(!groups)continue;
+          // This is a read-only comparison bar; equal periods use equal widths across the candidates.
+          const bar=element('span','proposal-unit grade-'+o.grade+(parallelId?' proposal-marked':''),shortName(o)+(groups>1?' ×'+groups:''));
+          bar.style.flexBasis=(groups*o.periods/scale*100)+'%';
+          if(parallelId){bar.prepend(element('span','proposal-badge',parallelName(parallelId)));bar.dataset.parallelId=parallelId;}
+          bar.title=fullName(o)+' '+groups+'組・'+groups*o.periods+'コマ'+(parallelId?'（'+parallelName(parallelId)+'）':'');
+          bar.setAttribute('aria-label',bar.title);track.append(bar);
+        }
       }
       lane.append(teacher,track);card.append(lane);
     });
@@ -445,6 +488,7 @@ function openProposal(planId){
   const source=state,job={source,planId,setId:documentState.selectedSetId,worker:null,result:null};
   proposalJob=job;
   $('proposal-source').textContent='「'+findPlan(planId).name+'」の全コマから探します。元の案は変えません。';
+  $('proposal-policy').textContent=(parallelGroups(state).length?'同時授業は必ず別担当　｜　':'')+'① コマ数の差を最小に　② 担当する科目の種類を少なく';
   $('proposal-status').textContent='計算の準備中…';$('proposal-error').textContent='';
   $('proposal-results').replaceChildren();$('proposal-cancel').hidden=true;updateProposalAdd();
   $('proposal-dialog').showModal();
@@ -481,10 +525,10 @@ $('proposal-dialog').addEventListener('close',()=>{
 $('proposal-add').onclick=()=>{
   const job=proposalJob;
   if(!proposalFresh(job)||!job.result){$('proposal-error').textContent='案の内容が変わりました。閉じてから再度提案してください。';return;}
-  const chosen=[...$('proposal-results').querySelectorAll('input:checked')].map(e=>job.result.candidates[Number(e.value)].matrix);
+  const chosen=[...$('proposal-results').querySelectorAll('input:checked')].map(e=>job.result.candidates[Number(e.value)]);
   if(!chosen.length)return;
   try{
-    const n=addSuggestedPlans(state,job.planId,chosen,job.problem.offerings.map(o=>o.id));
+    const n=addSuggestedPlans(state,job.planId,chosen.map(c=>c.matrix),job.problem.offerings.map(o=>o.id),job.problem.buckets?chosen.map(c=>c.bucketMatrix):null);
     const first=n.plans[state.plans.length].id;
     if(change(n,'提案から '+chosen.length+'案を追加しました')){
       $('proposal-dialog').close();$('plans').querySelector('[data-plan-card="'+first+'"] .proposal-open')?.focus();

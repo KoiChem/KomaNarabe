@@ -60,7 +60,7 @@
       </section>
       <div class="guide-row">
         <p>ドラッグで移動　Shiftで範囲選択・Ctrl / ⌘で個別選択</p>
-        <div class="legend" aria-label="学年の色"><span><i class="grade-1"></i>1年</span><span><i class="grade-2"></i>2年</span><span><i class="grade-3"></i>3年</span></div>
+        <button id="parallel-open" type="button">同時授業</button><div class="legend" aria-label="学年の色"><span><i class="grade-1"></i>1年</span><span><i class="grade-2"></i>2年</span><span><i class="grade-3"></i>3年</span></div>
       </div>
       <p id="message" class="message" role="status" aria-live="polite"></p>
       <div id="boards-scroll" class="boards-scroll" tabindex="0" aria-label="案の比較（横にスクロールできます）">
@@ -146,13 +146,22 @@
     <p id="legacy-error" class="error-text" role="alert"></p>
     <div class="dialog-actions"><button type="button" data-close="legacy-dialog">キャンセル</button><button id="legacy-replace" type="button">選択中のセットを置き換える</button><button id="legacy-new" class="primary" type="button">新規セットとして追加</button></div>
   </dialog>
+  <dialog id="parallel-dialog" aria-labelledby="parallel-title">
+    <div class="parallel-shell">
+      <div class="dialog-header"><div><h2 id="parallel-title">同時授業</h2><p>同じ目印のコマは、必ず別々の先生が担当します。</p></div><button type="button" class="close-dialog" data-close="parallel-dialog" aria-label="閉じる">×</button></div>
+      <p class="parallel-help">設定するには、案のコマをCtrl / ⌘で2組以上選び、「同時授業に設定」を押します。選択中の教科セットの全案に反映されます。</p>
+      <div id="parallel-list" class="parallel-list"></div>
+      <p id="parallel-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions"><button type="button" data-close="parallel-dialog">閉じる</button></div>
+    </div>
+  </dialog>
   <dialog id="proposal-dialog" aria-labelledby="proposal-title">
     <div class="proposal-shell">
       <div class="dialog-header">
         <div><h2 id="proposal-title">均等案を提案</h2><p id="proposal-source"></p></div>
         <button type="button" class="close-dialog" data-close="proposal-dialog" aria-label="閉じる">×</button>
       </div>
-      <p class="proposal-policy">① コマ数の差を最小に　② 担当する科目の種類を少なく</p>
+      <p id="proposal-policy" class="proposal-policy">① コマ数の差を最小に　② 担当する科目の種類を少なく</p>
       <p id="proposal-status" role="status" aria-live="polite" class="proposal-status"></p>
       <div id="proposal-results" class="proposal-results" aria-label="提案された案"></div>
       <p id="proposal-error" class="error-text" role="alert"></p>

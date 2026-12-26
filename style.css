@@ -370,3 +370,27 @@ dialog form { display:flex; flex-direction:column; max-height:90vh; padding:20px
 .proposal-unit + .proposal-unit { margin-left:-1px; }
 .proposal-actions { flex-shrink:0; }
 @media print { #proposal-dialog { display:none!important; } }
+
+/* Concurrent lessons: the text mark, not colour alone, identifies the group. */
+#parallel-open { min-height:32px; padding:4px 10px; font-size:13px; color:var(--primary-dark); margin-left:auto; }
+#parallel-dialog { width:min(650px,calc(100vw - 48px)); overflow:hidden; }
+.parallel-shell { display:flex; flex-direction:column; max-height:90vh; padding:18px 24px; }
+.parallel-help { font-size:13px; color:var(--muted); line-height:1.55; padding-bottom:10px; }
+.parallel-list { overflow:auto; display:grid; gap:8px; min-height:0; }
+.parallel-list-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:center; border:1px solid var(--line); padding:9px 11px; border-radius:7px; }
+.parallel-members p { font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+.parallel-empty { padding:10px; color:var(--muted); font-size:13px; background:#f3f7f8; border-radius:7px; }
+.parallel-badge,.proposal-badge { display:inline-block; border:1px solid #477b79; border-radius:4px; background:#fff; color:#205b58; font-size:10px; line-height:1.1; padding:1px 4px; white-space:nowrap; font-weight:750; }
+.parallel-list-row>.parallel-badge { font-size:12px; padding:5px 7px; }
+.parallel-action { color:var(--primary-dark); border-color:#8ab6b0; }
+.block.parallel-marked { flex-direction:column; gap:1px; }
+.block.parallel-conflict { box-shadow:inset 0 0 0 2px #a94c28; }
+.block.parallel-conflict .parallel-badge { border-color:#a94c28; color:#98452b; background:#fff6ed; }
+.parallel-warning { color:#98452b; background:#fdf0e8; border-color:#e6b99f; }
+.parallel-impossible { color:#98452b; font-weight:700; }
+.proposal-badge { font-size:9px; margin-right:2px; vertical-align:1px; padding:1px 2px; }
+@media print {
+  .parallel-badge { font-size:6.5pt; padding:0 2px; line-height:1.1; }
+  .block.parallel-marked { gap:0; }
+  .block.parallel-conflict { box-shadow:inset 0 0 0 1px #a94c28; }
+}
