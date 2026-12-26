@@ -146,6 +146,23 @@
     <p id="legacy-error" class="error-text" role="alert"></p>
     <div class="dialog-actions"><button type="button" data-close="legacy-dialog">キャンセル</button><button id="legacy-replace" type="button">選択中のセットを置き換える</button><button id="legacy-new" class="primary" type="button">新規セットとして追加</button></div>
   </dialog>
+  <dialog id="proposal-dialog" aria-labelledby="proposal-title">
+    <div class="proposal-shell">
+      <div class="dialog-header">
+        <div><h2 id="proposal-title">均等案を提案</h2><p id="proposal-source"></p></div>
+        <button type="button" class="close-dialog" data-close="proposal-dialog" aria-label="閉じる">×</button>
+      </div>
+      <p class="proposal-policy">① コマ数の差を最小に　② 担当する科目の種類を少なく</p>
+      <p id="proposal-status" role="status" aria-live="polite" class="proposal-status"></p>
+      <div id="proposal-results" class="proposal-results" aria-label="提案された案"></div>
+      <p id="proposal-error" class="error-text" role="alert"></p>
+      <div class="dialog-actions proposal-actions">
+        <button id="proposal-cancel" type="button" hidden>計算を中止</button>
+        <button type="button" data-close="proposal-dialog">閉じる</button>
+        <button id="proposal-add" type="button" class="primary" disabled>選んだ案を追加</button>
+      </div>
+    </div>
+  </dialog>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

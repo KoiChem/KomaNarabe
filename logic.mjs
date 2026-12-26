@@ -273,3 +273,31 @@ export function moveBlocks(s,planId,ids,teacherId,beforeId=null){
     }
   });
 }
+
+// Proposals are immutable previews. Only this explicit operation creates new plans.
+export function addSuggestedPlans(s,sourceId,matrices,offeringIds){
+  return change(s,c=>{
+    const src=plan(c,sourceId),teachers=c.teachers,active=c.offerings.filter(o=>o.groups>0);
+    ok(Array.isArray(matrices)&&matrices.length>0&&matrices.length<=5,'追加する候補を選んでください。');
+    ok(c.plans.length+matrices.length<=MAX_ITEMS,'案の上限に達しています。不要な案を整理してください。');
+    ok(c.offerings.every(o=>o.groups!==null),'未定の組数を先に確認してください。');
+    ok(Array.isArray(offeringIds)&&offeringIds.length===active.length&&offeringIds.every((id,i)=>id===active[i].id),'科目表が変わりました。再度提案してください。');
+    const inventory=new Map();
+    for(const b of src.blocks)inventory.set(b.offeringId,(inventory.get(b.offeringId)||0)+1);
+    ok(c.offerings.every(o=>(inventory.get(o.id)||0)===o.groups),'余分な組を整理してから提案してください。');
+    const demanded=active.reduce((n,o)=>n+o.groups,0);
+    ok(allBlocks(c).length+matrices.length*demanded<=MAX_BLOCKS*3,'データの件数の上限に達しています。案を整理してください。');
+    const used=new Set(allBlocks(c).map(b=>b.id));let blockSerial=1;
+    function uniqueBlockId(){while(used.has('b'+blockSerial))blockSerial++;const id='b'+blockSerial++;used.add(id);return id;}
+    for(const matrix of matrices){
+      ok(Array.isArray(matrix)&&matrix.length===teachers.length&&matrix.every(row=>Array.isArray(row)&&row.length===active.length&&row.every((g,i)=>number(g,0,active[i].groups))),'候補の内容が正しくありません。');
+      ok(active.every((o,i)=>matrix.reduce((n,row)=>n+row[i],0)===o.groups),'候補の組数が正しくありません。');
+      const id=nextId('p',c.plans),created={id,name:'提案'+id.slice(1),blocks:[]};
+      c.plans.push(created);
+      // Sort only newly generated lanes by the familiar grade/subject order.
+      const sorted=sortOfferRows(active);
+      const indices=new Map(active.map((o,i)=>[o.id,i]));
+      for(let t=0;t<teachers.length;t++)for(const o of sorted)for(let i=0;i<matrix[t][indices.get(o.id)];i++)created.blocks.push({id:uniqueBlockId(),offeringId:o.id,teacherId:teachers[t].id});
+    }
+  });
+}

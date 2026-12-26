@@ -1,8 +1,10 @@
 import {seed,summary,requirements,moveBlocks,resetPlan,canResetPlan,sortOfferRows,visualBlocks,duplicatePlan,
-  removeExcess,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
+  removeExcess,addSuggestedPlans,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
 import {newDocument,fromStored,toBackup,loadBackup,activeWorkspace,selectedSet,changeWorkspace,
   createSet,renameSet,deleteSet,selectSet,suggestedName,restoreLegacy,emptyWorkspace,MAX_BACKUP_BYTES} from './workspace.mjs';
 import {decodeCSV,parseCSV,parseTable,matchRows,previewReplacement,replaceOfferings,MAX_TABLE_BYTES} from './spreadsheet.mjs';
+
+import {prepareProblem} from './solver.mjs';
 
 const $=id=>document.getElementById(id);
 const KEY='KomaNarabe_v1_workspace';
@@ -337,7 +339,8 @@ function createPlan(p){
   const reset=button('全て未割当に',()=>{
     if(perform(()=>resetPlan(state,p.id),'「'+p.name+'」を未割当に戻し、学年・科目名順に整列しました'))focusPlanTool(p.id,0);
   },'reset-plan');reset.disabled=!canResetPlan(state,p.id);reset.title='全て未割当に戻し、学年・科目名順に整列';
-  tools.append(dup,rename,reset,del);header.append(title,tools);card.append(header);
+  const proposal=button('均等案を提案',()=>openProposal(p.id),'proposal-open');
+  tools.append(dup,rename,reset,del,proposal);header.append(title,tools);card.append(header);
   const warnings=markWarnings(stats);if(warnings)card.append(warnings);
   card.append(makeRuler(),makeRuler(printExtent,true));
   for(const t of state.teachers){
@@ -352,6 +355,11 @@ function createPlan(p){
   return card;
 }
 function render(focus=null){
+  if(proposalJob&&$('proposal-dialog').open&&!proposalFresh(proposalJob)){
+    stopProposalWorker(proposalJob);proposalJob.result=null;
+    $('proposal-results').replaceChildren();$('proposal-cancel').hidden=true;
+    $('proposal-status').textContent='案の内容が変わりました。閉じてから再度提案してください。';updateProposalAdd();
+  }
   const r=requirements(state),rp=$('required-periods');
   rp.replaceChildren(document.createTextNode(String(r.periods)),element('small','',' コマ'));
   $('requirements-label').textContent=r.unknown?'判明している授業':'必要な授業';
@@ -376,6 +384,113 @@ function render(focus=null){
     $('plans').querySelector('[data-plan-id="'+focus.planId+'"][data-block-id="'+focus.blockId+'"]')?.focus({preventScroll:true});
   }
 }
+
+// Proposal results are transient. A changed workspace or closed modal invalidates the job.
+let proposalJob=null;
+function stopProposalWorker(job){
+  if(job?.worker){job.worker.terminate();job.worker=null;}
+}
+function proposalFresh(job){
+  return proposalJob===job&&$('proposal-dialog').open&&state===job.source&&documentState.selectedSetId===job.setId;
+}
+function selectionCount(){
+  return $('proposal-results').querySelectorAll('input:checked').length;
+}
+function updateProposalAdd(){
+  const n=selectionCount();
+  $('proposal-add').disabled=!n;
+  $('proposal-add').textContent=n?'選んだ'+n+'案を追加':'選んだ案を追加';
+}
+function renderProposals(job,result){
+  if(!proposalFresh(job))return;
+  job.result=result;stopProposalWorker(job);
+  $('proposal-cancel').hidden=true;
+  const list=$('proposal-results');list.replaceChildren();
+  const s=job.source,offers=job.problem.offerings.map(o=>s.offerings.find(x=>x.id===o.id));
+  const scale=Math.max(1,...result.candidates.flatMap(c=>c.loads));
+  $('proposal-status').textContent=result.complete
+    ?'最良の候補 '+result.candidates.length+'案'+(result.optimalCount>result.candidates.length?'（同じ条件で '+result.optimalCount+'通り）':'')+'。必要な案を選んでください。'
+    :'探索を終了しました。見つかった候補 '+result.candidates.length+'案です。最良とは限りません。';
+  result.candidates.forEach((candidate,i)=>{
+    const card=element('section','proposal-card'),head=element('div','proposal-card-head');
+    const check=element('input');check.type='checkbox';check.value=String(i);
+    const label=element('label','proposal-choice');
+    label.append(check,element('strong','','候補 '+(i+1)));head.append(label);
+    check.addEventListener('change',()=>{card.classList.toggle('proposal-chosen',check.checked);updateProposalAdd();});
+    head.append(element('span','proposal-metric','コマ差 '+candidate.score[0]),element('span','proposal-metric','延べ '+candidate.kinds.reduce((n,x)=>n+x,0)+'種類'));
+    if(job.problem.assigned)head.append(element('span','proposal-move','今の担当から '+candidate.moved+'組変更'));
+    card.append(head);
+    candidate.matrix.forEach((row,t)=>{
+      const lane=element('div','proposal-lane'),teacher=element('div','proposal-teacher');
+      const name=element('span','proposal-name',s.teachers[t].name);name.title=s.teachers[t].name;
+      teacher.append(name,element('strong','',candidate.loads[t]+'コマ'),element('small','',candidate.kinds[t]+'種類'));
+      const track=element('div','proposal-track');
+      const ordered=sortOfferRows(offers);
+      for(const o of ordered){
+        const groups=row[offers.indexOf(o)];if(!groups)continue;
+        // This is a read-only comparison bar; equal periods use equal widths across the candidates.
+        const bar=element('span','proposal-unit grade-'+o.grade,shortName(o)+(groups>1?' ×'+groups:''));
+        bar.style.flexBasis=(groups*o.periods/scale*100)+'%';
+        bar.title=fullName(o)+' '+groups+'組・'+groups*o.periods+'コマ';
+        bar.setAttribute('aria-label',bar.title);track.append(bar);
+      }
+      lane.append(teacher,track);card.append(lane);
+    });
+    list.append(card);
+  });
+  updateProposalAdd();
+}
+function openProposal(planId){
+  stopProposalWorker(proposalJob);
+  const source=state,job={source,planId,setId:documentState.selectedSetId,worker:null,result:null};
+  proposalJob=job;
+  $('proposal-source').textContent='「'+findPlan(planId).name+'」の全コマから探します。元の案は変えません。';
+  $('proposal-status').textContent='計算の準備中…';$('proposal-error').textContent='';
+  $('proposal-results').replaceChildren();$('proposal-cancel').hidden=true;updateProposalAdd();
+  $('proposal-dialog').showModal();
+  try{
+    job.problem=prepareProblem(source,planId);
+    const worker=new Worker('./solver-worker.mjs',{type:'module'});job.worker=worker;
+    $('proposal-cancel').hidden=false;$('proposal-status').textContent='科目ごとの組み合わせを計算中…';
+    worker.onmessage=({data})=>{
+      if(!proposalFresh(job)||job.worker!==worker)return;
+      if(data.type==='progress')$('proposal-status').textContent=data.progress.stage+'中…（'+data.progress.nodes.toLocaleString('ja-JP')+'件確認）';
+      else if(data.type==='result')renderProposals(job,data.result);
+      else if(data.type==='error')proposalFailure(job,data.message);
+    };
+    worker.onerror=()=>{if(job.worker===worker)proposalFailure(job,'候補を計算できませんでした。ページを再読み込みしてお試しください。');};
+    worker.postMessage(job.problem);
+  }catch(e){proposalFailure(job,e.message||'候補を計算できませんでした。');}
+}
+function proposalFailure(job,message){
+  if(!proposalFresh(job))return;
+  stopProposalWorker(job);$('proposal-cancel').hidden=true;$('proposal-status').textContent='';
+  $('proposal-error').textContent=message;updateProposalAdd();
+}
+$('proposal-cancel').onclick=()=>{
+  if(!proposalJob)return;
+  stopProposalWorker(proposalJob);$('proposal-cancel').hidden=true;
+  $('proposal-status').textContent='計算を中止しました。元の案はそのままです。';updateProposalAdd();
+  $('proposal-dialog').querySelector('[data-close]').focus();
+};
+$('proposal-dialog').addEventListener('close',()=>{
+  if($('proposal-dialog').open)return;
+  const job=proposalJob;stopProposalWorker(job);proposalJob=null;
+  if(job?.source===state)$('plans').querySelector('[data-plan-card="'+job.planId+'"] .proposal-open')?.focus();
+});
+$('proposal-add').onclick=()=>{
+  const job=proposalJob;
+  if(!proposalFresh(job)||!job.result){$('proposal-error').textContent='案の内容が変わりました。閉じてから再度提案してください。';return;}
+  const chosen=[...$('proposal-results').querySelectorAll('input:checked')].map(e=>job.result.candidates[Number(e.value)].matrix);
+  if(!chosen.length)return;
+  try{
+    const n=addSuggestedPlans(state,job.planId,chosen,job.problem.offerings.map(o=>o.id));
+    const first=n.plans[state.plans.length].id;
+    if(change(n,'提案から '+chosen.length+'案を追加しました')){
+      $('proposal-dialog').close();$('plans').querySelector('[data-plan-card="'+first+'"] .proposal-open')?.focus();
+    }
+  }catch(e){$('proposal-error').textContent=e.message||'案を追加できませんでした。';}
+};
 
 // Compact shared-table editor. Changes are staged until the Save button.
 function rawOffer(o){return {...o,periods:String(o.periods),groups:o.groups===null?'':String(o.groups),grade:String(o.grade)};}

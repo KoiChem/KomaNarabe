@@ -341,3 +341,32 @@ dialog form { display:flex; flex-direction:column; max-height:90vh; padding:20px
   }
   html .print-dense .block.excess { box-shadow:inset 0 0 0 1px #a94c28; }
 }
+
+
+/* Read-only proposals: the same scale and grade colours, with no draggable controls. */
+.plan-tools .proposal-open { color:var(--primary-dark); border-color:#91bfbb; background:#edf8f6; }
+.plan-header { flex-wrap:wrap; }
+.plan-tools { flex-wrap:wrap; }
+#proposal-dialog { width:min(1080px,calc(100vw - 48px)); overflow:hidden; }
+.proposal-shell { display:flex; flex-direction:column; max-height:90vh; padding:20px 24px; }
+.proposal-shell .dialog-header { margin-bottom:8px; }
+.proposal-policy { color:var(--primary-dark); font-weight:700; font-size:14px; background:#edf8f6; padding:10px 12px; border-radius:7px; }
+.proposal-status { margin:10px 0; font-size:13px; color:var(--muted); min-height:20px; }
+.proposal-results { overflow:auto; min-height:0; display:grid; gap:10px; padding:3px; }
+.proposal-card { border:1px solid var(--line); border-radius:9px; padding:9px 12px; min-width:0; }
+.proposal-card.proposal-chosen { border-color:#50918b; background:#f3faf9; }
+.proposal-card-head { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin-bottom:5px; }
+.proposal-choice { display:inline-flex; align-items:center; gap:7px; min-height:36px; cursor:pointer; }
+.proposal-choice input { width:18px; height:18px; accent-color:var(--primary); }
+.proposal-metric { background:#edf5f4; border-radius:5px; padding:4px 7px; font-size:12px; font-weight:650; color:var(--primary-dark); }
+.proposal-move { font-size:12px; color:var(--muted); }
+.proposal-lane { display:grid; grid-template-columns:minmax(150px,180px) minmax(0,1fr); gap:10px; align-items:center; min-width:0; margin:3px 0; }
+.proposal-teacher { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:6px; align-items:center; font-size:12px; }
+.proposal-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:650; }
+.proposal-teacher strong { color:var(--primary-dark); font-variant-numeric:tabular-nums; }
+.proposal-teacher small { font-size:11px; white-space:nowrap; color:var(--muted); }
+.proposal-track { display:flex; align-items:stretch; height:30px; min-width:0; overflow:hidden; background:#f5f8fa; border-radius:4px; }
+.proposal-unit { flex:0 0 0%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; font-weight:650; line-height:28px; padding:0 4px; border:1px solid var(--c-border); color:var(--c-text); background:var(--c-fill); }
+.proposal-unit + .proposal-unit { margin-left:-1px; }
+.proposal-actions { flex-shrink:0; }
+@media print { #proposal-dialog { display:none!important; } }
