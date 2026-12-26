@@ -97,7 +97,7 @@ test('independent individual-block oracle: partial groups, mixed subjects, multi
      const score=[Math.max(...loads)-Math.min(...loads),...kinds.slice().sort((a,b)=>b-a)];if(best&&compare(score,best)>0)continue;
      if(!best||compare(score,best)<0){best=score;pool.clear();}
      const shape=counts.map(r=>r.join(',')).sort().join('|'),tie=bc.map(r=>r.join(',')).join('|'),old=pool.get(shape);
-     if(!old||moved<old.moved||moved===old.moved&&tie<old.tie)pool.set(shape,{shape,tie,score,moved,matrix:counts,bucketMatrix:bc,loads,kinds});
+     if(!old||moved<old.moved||moved===old.moved&&tie<old.tie)pool.set(shape,{shape,tie,score,moved,matrix:counts,bucketMatrix:bc,loads,kinds,preparations:counts.map(row=>row.reduce((n,g,i)=>n+(g?offerings[i].periods:0),0))});
    }
    const top=[...pool.values()].sort((a,b)=>a.moved-b.moved||lexical(a.shape,b.shape)).slice(0,5).map(({shape,tie,...c})=>c);
    assert.equal(actual.complete,true,'run '+run);

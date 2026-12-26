@@ -1,5 +1,5 @@
 import {seed,summary,requirements,moveBlocks,resetPlan,canResetPlan,sortOfferRows,visualBlocks,duplicatePlan,
-  removeExcess,addSuggestedPlans,createParallel,removeParallel,parallelGroups,parallelName,parallelWarnings,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs';
+  removeExcess,addSuggestedPlans,createParallel,removeParallel,parallelGroups,parallelName,parallelWarnings,addTeacher,removeTeacher,renameTeacher,renamePlan,deletePlan} from './logic.mjs?v=prep1';
 import {newDocument,fromStored,toBackup,loadBackup,activeWorkspace,selectedSet,changeWorkspace,
   createSet,renameSet,deleteSet,selectSet,suggestedName,restoreLegacy,emptyWorkspace,MAX_BACKUP_BYTES} from './workspace.mjs';
 import {decodeCSV,parseCSV,parseTable,matchRows,previewReplacement,replaceOfferings,MAX_TABLE_BYTES} from './spreadsheet.mjs';
@@ -331,6 +331,11 @@ function makeSelection(p,stats){
 function focusPlanTool(id,index){
   $('plans').querySelector('[data-plan-card="'+id+'"] .plan-tools')?.children[index]?.focus();
 }
+function preparationLabel(value,aggregate=false){
+  const e=element('span','preparation-count',(aggregate?'延べ必準備数':'必準備数')+' '+value);
+  e.title=aggregate?'各先生の必準備数の合計':'同じ科目の複数組を1回として加算した週あたりの準備コマ数（'+value+'コマ）';
+  return e;
+}
 function createPlan(p){
   const stats=summary(state,p.id),card=element('section','plan-card');
   stats.parallelWarnings=parallelWarnings(state,p.id);
@@ -362,8 +367,10 @@ function createPlan(p){
   for(const t of state.teachers){
     const lane=element('div','lane'),label=element('div','teacher-label');
     const name=element('span','teacher-name',t.name);name.title=t.name;
-    const total=element('span','teacher-total',String(stats.loads.get(t.id)));
-    total.append(element('small','','コマ'));label.append(name,total);lane.append(label,makeZone(p,t.id,stats));card.append(lane);
+    const total=element('span','teacher-total',String(stats.loads.get(t.id))),main=element('div','teacher-main'),metrics=element('div','teacher-metrics');
+    total.append(element('small','','コマ'));main.append(name,total);
+    metrics.append(element('span','kind-count',stats.kinds.get(t.id)+'種類'),preparationLabel(stats.preparations.get(t.id)));
+    label.append(main,metrics);lane.append(label,makeZone(p,t.id,stats));card.append(lane);
   }
   const tray=element('div','tray');
   tray.append(element('span','tray-label','未割当'),makeZone(p,null,stats,true));card.append(tray);
@@ -457,12 +464,16 @@ function renderProposals(job,result){
     label.append(check,element('strong','','候補 '+(i+1)));head.append(label);
     check.addEventListener('change',()=>{card.classList.toggle('proposal-chosen',check.checked);updateProposalAdd();});
     head.append(element('span','proposal-metric','コマ差 '+candidate.score[0]),element('span','proposal-metric','延べ '+candidate.kinds.reduce((n,x)=>n+x,0)+'種類'));
+    const totalPrep=preparationLabel(candidate.preparations.reduce((n,x)=>n+x,0),true);totalPrep.classList.add('proposal-metric');head.append(totalPrep);
     if(job.problem.assigned)head.append(element('span','proposal-move','今の担当から '+candidate.moved+'組変更'));
     card.append(head);
     candidate.matrix.forEach((row,t)=>{
       const lane=element('div','proposal-lane'),teacher=element('div','proposal-teacher');
       const name=element('span','proposal-name',s.teachers[t].name);name.title=s.teachers[t].name;
-      teacher.append(name,element('strong','',candidate.loads[t]+'コマ'),element('small','',candidate.kinds[t]+'種類'));
+      const main=element('div','proposal-teacher-main'),metrics=element('div','proposal-teacher-metrics');
+      main.append(name,element('strong','',candidate.loads[t]+'コマ'));
+      metrics.append(element('small','kind-count',candidate.kinds[t]+'種類'),preparationLabel(candidate.preparations[t]));
+      teacher.append(main,metrics);
       const track=element('div','proposal-track');
       const ordered=sortOfferRows(offers);
       for(const o of ordered){
@@ -484,17 +495,22 @@ function renderProposals(job,result){
   updateProposalAdd();
 }
 function openProposal(planId){
+  $('proposal-dialog').showModal();
+  startProposal(planId,'types');
+}
+function startProposal(planId,mode){
   stopProposalWorker(proposalJob);
-  const source=state,job={source,planId,setId:documentState.selectedSetId,worker:null,result:null};
+  const source=state,job={source,planId,mode,setId:documentState.selectedSetId,worker:null,result:null};
   proposalJob=job;
   $('proposal-source').textContent='「'+findPlan(planId).name+'」の全コマから探します。元の案は変えません。';
-  $('proposal-policy').textContent=(parallelGroups(state).length?'同時授業は必ず別担当　｜　':'')+'① コマ数の差を最小に　② 担当する科目の種類を少なく';
+  $('proposal-mode-types').setAttribute('aria-pressed',String(mode==='types'));
+  $('proposal-mode-prep').setAttribute('aria-pressed',String(mode==='prep'));
+  $('proposal-policy').textContent=(parallelGroups(state).length?'同時授業は必ず別担当　｜　':'')+'① コマ数の差を最小に　② 担当する科目の種類を少なく'+(mode==='prep'?'　③ 必準備数の偏りも小さく':'');
   $('proposal-status').textContent='計算の準備中…';$('proposal-error').textContent='';
-  $('proposal-results').replaceChildren();$('proposal-cancel').hidden=true;updateProposalAdd();
-  $('proposal-dialog').showModal();
+  $('proposal-results').replaceChildren();$('proposal-results').scrollTop=0;$('proposal-cancel').hidden=true;updateProposalAdd();
   try{
     job.problem=prepareProblem(source,planId);
-    const worker=new Worker('./solver-worker.mjs',{type:'module'});job.worker=worker;
+    const worker=new Worker('./solver-worker.mjs?v=prep1',{type:'module'});job.worker=worker;
     $('proposal-cancel').hidden=false;$('proposal-status').textContent='科目ごとの組み合わせを計算中…';
     worker.onmessage=({data})=>{
       if(!proposalFresh(job)||job.worker!==worker)return;
@@ -503,9 +519,16 @@ function openProposal(planId){
       else if(data.type==='error')proposalFailure(job,data.message);
     };
     worker.onerror=()=>{if(job.worker===worker)proposalFailure(job,'候補を計算できませんでした。ページを再読み込みしてお試しください。');};
-    worker.postMessage(job.problem);
+    worker.postMessage({problem:job.problem,mode});
   }catch(e){proposalFailure(job,e.message||'候補を計算できませんでした。');}
 }
+function switchProposalMode(mode){
+  const job=proposalJob;if(!job||job.mode===mode)return;
+  if(!proposalFresh(job)){$('proposal-error').textContent='案の内容が変わりました。閉じてから再度提案してください。';return;}
+  startProposal(job.planId,mode);
+}
+$('proposal-mode-types').onclick=()=>switchProposalMode('types');
+$('proposal-mode-prep').onclick=()=>switchProposalMode('prep');
 function proposalFailure(job,message){
   if(!proposalFresh(job))return;
   stopProposalWorker(job);$('proposal-cancel').hidden=true;$('proposal-status').textContent='';

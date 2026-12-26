@@ -42,20 +42,22 @@ export function prepareProblem(state,planId){
   return problem;
 }
 
-// Minimize the greatest load gap, then the descending per-teacher preparation counts.
-const scoreOf=(loads,kinds)=>[Math.max(...loads)-Math.min(...loads),...kinds.slice().sort((a,b)=>b-a)];
+// Both modes preserve the existing load-gap and distinct-offering priorities.
+// The optional tie-break compares the greatest required preparations, then the next greatest.
+const scoreOf=(loads,kinds,preparations=null)=>[Math.max(...loads)-Math.min(...loads),...kinds.slice().sort((a,b)=>b-a),...(preparations?preparations.slice().sort((a,b)=>b-a):[])];
 const balanced=(total,n)=>Array.from({length:n},(_,i)=>Math.floor(total/n)+(i<total%n?1:0));
-export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>{}}={}){
-  if(problem.buckets?.some(b=>b.parallelId))return solveParallel(problem,{maxNodes,maxMillis,onProgress});
+export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>{},mode='types'}={}){
+  if(!['types','prep'].includes(mode))fail('提案の条件が正しくありません。');
+  if(problem.buckets?.some(b=>b.parallelId))return solveParallel(problem,{maxNodes,maxMillis,onProgress,mode});
   const {teacherIds,offerings,current,assigned}=problem,n=teacherIds.length,m=offerings.length;
   const order=offerings.map((o,i)=>({...o,i})).sort((a,b)=>b.periods*b.groups-a.periods*a.groups||b.periods-a.periods||a.i-b.i);
   const total=offerings.reduce((a,o)=>a+o.periods*o.groups,0);
   const bound=scoreOf(balanced(total,n),balanced(m,n));
-  const matrix=Array.from({length:n},()=>Array(m).fill(0)),loads=Array(n).fill(0),kinds=Array(n).fill(0);
+  const matrix=Array.from({length:n},()=>Array(m).fill(0)),loads=Array(n).fill(0),kinds=Array(n).fill(0),preparations=Array(n).fill(0);
   let nodes=0,incomplete=false,stage='科目ごとに探索',limited=true,best=null,top=[],counted=new Set(),started=Date.now(),last=started;
   const compared=(a,b)=>a.moved-b.moved||lexical(a.shape,b.shape);
   function consider(){
-    const score=scoreOf(loads,kinds),quality=best?cmp(score,best):-1;
+    const score=scoreOf(loads,kinds,mode==='prep'?preparations:null),quality=best?cmp(score,best):-1;
     if(quality>0)return;
     if(quality<0){best=score;top=[];counted=new Set();}
     const rows=matrix.map(vectorKey),shape=rows.slice().sort().join('|'),tie=rows.join('|');
@@ -63,7 +65,7 @@ export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>
     const moved=assigned-matrix.reduce((sum,row,t)=>sum+row.reduce((v,x,i)=>v+Math.min(x,current[t][i]),0),0);
     const old=top.findIndex(c=>c.shape===shape);
     if(old>=0&&(moved>top[old].moved||moved===top[old].moved&&tie>=top[old].tie))return;
-    const next={matrix:matrix.map(row=>row.slice()),loads:loads.slice(),kinds:kinds.slice(),score,moved,shape,tie};
+    const next={matrix:matrix.map(row=>row.slice()),loads:loads.slice(),kinds:kinds.slice(),preparations:preparations.slice(),score,moved,shape,tie};
     if(old>=0)top.splice(old,1);
     top.push(next);top.sort(compared);if(top.length>5)top.pop();
   }
@@ -77,7 +79,7 @@ export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>
   function put(t,i,p,g){
     matrix[t][i]+=g;loads[t]+=p*g;
     // Each call assigns/removes a complete count for this offering for one teacher.
-    if(g>0)kinds[t]++;else if(g<0)kinds[t]--;
+    if(g>0){kinds[t]++;preparations[t]+=p;}else if(g<0){kinds[t]--;preparations[t]-=p;}
   }
   // Seed both a completion that preserves already-assigned groups and a fresh
   // greedy allocation. A bounded search must never discard a better current plan.
@@ -89,17 +91,17 @@ export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>
         let t=0;
         for(let a=1;a<n;a++)if(loads[a]<loads[t]||loads[a]===loads[t]&&(
           Number(matrix[a][i]>0)>Number(matrix[t][i]>0)||Number(matrix[a][i]>0)===Number(matrix[t][i]>0)&&(kinds[a]<kinds[t]||kinds[a]===kinds[t]&&current[a][i]>matrix[a][i]&&current[t][i]<=matrix[t][i])))t=a;
-        if(!matrix[t][i])kinds[t]++;
+        if(!matrix[t][i]){kinds[t]++;preparations[t]+=p;}
         matrix[t][i]++;loads[t]+=p;
       }
     }
     consider();
-    for(const row of matrix)row.fill(0);loads.fill(0);kinds.fill(0);
+    for(const row of matrix)row.fill(0);loads.fill(0);kinds.fill(0);preparations.fill(0);
   }
   if(assigned)greedy(true);
   greedy(false);
   // Whole offerings: if both theoretical lower bounds are reached, all best assignments
-  // must be unsplit (their total preparation count equals the number of offerings).
+  // must be unsplit (their total distinct-offering count equals the number of offerings).
   function whole(depth){
     if(!tick())return;
     if(depth===m){consider();return;}
@@ -113,7 +115,7 @@ export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>
     limited=maxNodes<300000||maxMillis<6500;
     whole(0);
     if(incomplete)return result(false);
-    if(cmp(best,bound)===0)return result(true);
+    if(cmp(best.slice(0,bound.length),bound)===0)return result(true);
     limited=true;
   }
   stage='組ごとの配分を探索';progress();
@@ -144,7 +146,7 @@ export function solve(problem,{maxNodes=2_000_000,maxMillis=6500,onProgress=()=>
 
 // With simultaneous lessons, search anonymous count buckets (offering × mark).
 // Preparations remain measured by the original offering, never by the marks.
-function solveParallel(problem,{maxNodes,maxMillis,onProgress}){
+function solveParallel(problem,{maxNodes,maxMillis,onProgress,mode}){
   const {teacherIds,offerings,buckets,bucketCurrent,assigned}=problem,n=teacherIds.length,m=offerings.length,K=buckets.length;
   const index=new Map(offerings.map((o,i)=>[o.id,i]));
   const rows=buckets.map((b,i)=>({...b,i,o:index.get(b.offeringId)}));
@@ -152,11 +154,11 @@ function solveParallel(problem,{maxNodes,maxMillis,onProgress}){
   for(const b of rows)if(b.parallelId){const list=rules.get(b.parallelId)||[];list.push(b);rules.set(b.parallelId,list);}
   if([...rules.values()].some(list=>list.reduce((s,b)=>s+b.groups,0)>n))return {complete:true,nodes:0,optimalCount:0,candidates:[],reason:'impossible'};
   const total=offerings.reduce((a,o)=>a+o.periods*o.groups,0),bound=scoreOf(balanced(total,n),balanced(m,n));
-  const matrix=Array.from({length:n},()=>Array(m).fill(0)),bm=Array.from({length:n},()=>Array(K).fill(0)),loads=Array(n).fill(0),kinds=Array(n).fill(0),occupied=new Map([...rules.keys()].map(id=>[id,new Set()]));
+  const matrix=Array.from({length:n},()=>Array(m).fill(0)),bm=Array.from({length:n},()=>Array(K).fill(0)),loads=Array(n).fill(0),kinds=Array(n).fill(0),preparations=Array(n).fill(0),occupied=new Map([...rules.keys()].map(id=>[id,new Set()]));
   let nodes=0,incomplete=false,stage='同時授業を満たす案を探索',limited=true,best=null,top=[],counted=new Set(),started=Date.now(),last=started;
   const compare=(a,b)=>a.moved-b.moved||lexical(a.shape,b.shape);
   function consider(){
-    const score=scoreOf(loads,kinds),quality=best?cmp(score,best):-1;
+    const score=scoreOf(loads,kinds,mode==='prep'?preparations:null),quality=best?cmp(score,best):-1;
     if(quality>0)return;
     if(quality<0){best=score;top=[];counted=new Set();}
     // One representative per teacher-permutation-normalized teaching-count shape.
@@ -165,13 +167,14 @@ function solveParallel(problem,{maxNodes,maxMillis,onProgress}){
     const moved=assigned-bm.reduce((sum,row,t)=>sum+row.reduce((v,x,i)=>v+Math.min(x,bucketCurrent[t][i]),0),0);
     const old=top.findIndex(c=>c.shape===shape);
     if(old>=0&&(moved>top[old].moved||moved===top[old].moved&&tie>=top[old].tie))return;
-    const next={matrix:matrix.map(r=>r.slice()),bucketMatrix:bm.map(r=>r.slice()),loads:loads.slice(),kinds:kinds.slice(),score,moved,shape,tie};
+    const next={matrix:matrix.map(r=>r.slice()),bucketMatrix:bm.map(r=>r.slice()),loads:loads.slice(),kinds:kinds.slice(),preparations:preparations.slice(),score,moved,shape,tie};
     if(old>=0)top.splice(old,1);
     top.push(next);top.sort(compare);if(top.length>5)top.pop();
   }
   function put(t,b,g){
     const old=matrix[t][b.o];matrix[t][b.o]+=g;
-    kinds[t]+=Number(matrix[t][b.o]>0)-Number(old>0);bm[t][b.i]+=g;loads[t]+=g*b.periods;
+    const delta=Number(matrix[t][b.o]>0)-Number(old>0);
+    kinds[t]+=delta;preparations[t]+=delta*b.periods;bm[t][b.i]+=g;loads[t]+=g*b.periods;
     if(b.parallelId&&g!==0){if(g>0)occupied.get(b.parallelId).add(t);else occupied.get(b.parallelId).delete(t);}
   }
   const available=(t,b)=>!b.parallelId||!occupied.get(b.parallelId).has(t);
@@ -179,7 +182,7 @@ function solveParallel(problem,{maxNodes,maxMillis,onProgress}){
     nodes++;if(nodes%256===0){const now=Date.now();if(now-last>=120){onProgress({nodes,stage});last=now;}if(limited&&now-started>=maxMillis)incomplete=true;}
     if(limited&&nodes>=maxNodes)incomplete=true;return !incomplete;
   }
-  function clear(){for(const r of matrix)r.fill(0);for(const r of bm)r.fill(0);loads.fill(0);kinds.fill(0);for(const set of occupied.values())set.clear();}
+  function clear(){for(const r of matrix)r.fill(0);for(const r of bm)r.fill(0);loads.fill(0);kinds.fill(0);preparations.fill(0);for(const set of occupied.values())set.clear();}
   const ordinary=rows.filter(b=>!b.parallelId).sort((a,b)=>b.groups*b.periods-a.groups*a.periods||a.i-b.i);
   const sets=[...rules.values()].sort((a,b)=>b.reduce((n,g)=>n+g.groups,0)-a.reduce((n,g)=>n+g.groups,0));
   for(const group of sets)group.sort((a,b)=>b.groups*b.periods-a.groups*a.periods||a.i-b.i);
@@ -221,7 +224,7 @@ function solveParallel(problem,{maxNodes,maxMillis,onProgress}){
   if(n**m<=200000&&rows.every(b=>!b.parallelId||b.groups===1)){
     limited=maxNodes<300000||maxMillis<6500;
     whole(0);if(incomplete)return result(false);
-    if(best&&cmp(best,bound)===0)return result(true);limited=true;
+    if(best&&cmp(best.slice(0,bound.length),bound)===0)return result(true);limited=true;
   }
   // Avoid deep composition recursion on abnormally large data. Disjoint
   // groups allow the constraint-valid greedy seeds even when exact search is bounded.

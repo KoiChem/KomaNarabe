@@ -394,3 +394,20 @@ dialog form { display:flex; flex-direction:column; max-height:90vh; padding:20px
   .block.parallel-marked { gap:0; }
   .block.parallel-conflict { box-shadow:inset 0 0 0 1px #a94c28; }
 }
+
+/* Keep teaching periods prominent; the two preparation measures share the second line. */
+.teacher-label { flex-direction:column; align-items:stretch; justify-content:center; gap:1px; padding:3px 8px; }
+.teacher-main,.proposal-teacher-main { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:4px; line-height:1.12; }
+.teacher-metrics,.proposal-teacher-metrics { display:flex; justify-content:space-between; flex-wrap:wrap; align-items:center; gap:1px 4px; min-width:0; font-size:11px; line-height:1.12; color:var(--muted); font-weight:650; font-variant-numeric:tabular-nums; }
+.teacher-metrics span,.proposal-teacher-metrics span { white-space:nowrap; }
+.preparation-count { color:var(--primary-dark); }
+.proposal-teacher { display:flex; flex-direction:column; align-items:stretch; gap:2px; }
+.proposal-modes { display:flex; gap:6px; margin-bottom:8px; }
+.proposal-modes button { min-height:38px; font-size:13px; }
+.proposal-modes button[aria-pressed="true"] { color:white; background:var(--primary); border-color:var(--primary); }
+.proposal-modes button[aria-pressed="true"]:hover { background:var(--primary-dark); }
+@media print {
+  .teacher-label,html[data-print-orientation="portrait"] .teacher-label { gap:1px; flex-wrap:nowrap; padding:1px 3px; }
+  .teacher-main { line-height:1; }
+  .teacher-metrics { font-size:8pt; line-height:1; gap:1px 3px; }
+}

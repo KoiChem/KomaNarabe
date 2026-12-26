@@ -111,13 +111,18 @@ export function requirements(s){
 }
 export function summary(s,planId){
   const p=plan(s,planId),loads=new Map(s.teachers.map(t=>[t.id,0]));
+  const seen=new Map(s.teachers.map(t=>[t.id,new Set()])),preparations=new Map(s.teachers.map(t=>[t.id,0]));
   const map=new Map(s.offerings.map(o=>[o.id,{id:o.id,name:o.name,grade:o.grade,periods:o.periods,
     required:o.groups,assigned:0,tray:0,inventory:0,missing:0,excess:0,assignedExcess:0}]));
   let assignedPeriods=0,trayPeriods=0;
   for(const b of p.blocks){
     const r=map.get(b.offeringId); r.inventory++;
     if(b.teacherId===null){r.tray++;trayPeriods+=r.periods;}
-    else{r.assigned++;assignedPeriods+=r.periods;loads.set(b.teacherId,loads.get(b.teacherId)+r.periods);}
+    else{
+      r.assigned++;assignedPeriods+=r.periods;loads.set(b.teacherId,loads.get(b.teacherId)+r.periods);
+      const kinds=seen.get(b.teacherId);
+      if(!kinds.has(b.offeringId)){kinds.add(b.offeringId);preparations.set(b.teacherId,preparations.get(b.teacherId)+r.periods);}
+    }
   }
   const rows=[...map.values()];
   for(const r of rows) if(r.required!==null){
@@ -125,7 +130,8 @@ export function summary(s,planId){
     r.excess=Math.max(0,r.inventory-r.required);
     r.assignedExcess=Math.max(0,r.assigned-r.required);
   }
-  return {loads,rows,assignedPeriods,trayPeriods,
+  const kinds=new Map([...seen].map(([id,offeringIds])=>[id,offeringIds.size]));
+  return {loads,kinds,preparations,rows,assignedPeriods,trayPeriods,
     missing:rows.reduce((n,r)=>n+r.missing,0),
     excess:rows.reduce((n,r)=>n+r.excess,0),
     unknown:rows.filter(r=>r.required===null).length};

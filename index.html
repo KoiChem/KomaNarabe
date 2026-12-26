@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>コマならべ｜KomaNarabe</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=prep1">
   <style id="print-page-size">@page { size: A4 landscape; margin: 12mm; }</style>
   <link rel="icon" href="data:,">
 </head>
@@ -161,6 +161,10 @@
         <div><h2 id="proposal-title">均等案を提案</h2><p id="proposal-source"></p></div>
         <button type="button" class="close-dialog" data-close="proposal-dialog" aria-label="閉じる">×</button>
       </div>
+      <div class="proposal-modes" role="group" aria-label="提案の条件">
+        <button id="proposal-mode-types" type="button" aria-pressed="true">種類を優先</button>
+        <button id="proposal-mode-prep" type="button" aria-pressed="false">必準備数も均等に</button>
+      </div>
       <p id="proposal-policy" class="proposal-policy">① コマ数の差を最小に　② 担当する科目の種類を少なく</p>
       <p id="proposal-status" role="status" aria-live="polite" class="proposal-status"></p>
       <div id="proposal-results" class="proposal-results" aria-label="提案された案"></div>
@@ -172,6 +176,6 @@
       </div>
     </div>
   </dialog>
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=prep1"></script>
 </body>
 </html>
